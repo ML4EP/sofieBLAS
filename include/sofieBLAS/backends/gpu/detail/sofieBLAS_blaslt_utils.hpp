@@ -29,6 +29,7 @@
 
 #include "sofieBLAS/backends/native/sofieBLAS_fallback.hpp"
 #include "sofieBLAS/core.hpp"
+#include "sofieBLAS/dlf16.hpp"
 #include "sofieBLAS/utils.hpp"
 #include <alpaka/alpaka.hpp>
 

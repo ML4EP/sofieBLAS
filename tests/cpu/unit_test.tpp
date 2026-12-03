@@ -344,6 +344,112 @@ static void runCpuTests() {
   }
 }
 
+static void runCpuDlf16Tests() {
+  std::cout << "\n=== CPU dlf16 tests ===\n";
+  using Dlf16 = SofieDlf16;
+  auto checkBits = [](float value, std::uint16_t expected) {
+    const auto actual = sofieblas::dlf16::encode(value);
+    if (actual != expected) {
+      std::cerr << "  FAIL [dlf16 encode] expected 0x" << std::hex << expected
+                << ", got 0x" << actual << std::dec << "\n";
+      ++gFailures;
+    }
+  };
+  checkBits(0.f, 0x0000);
+  checkBits(-0.f, 0x0000);
+  checkBits(1.f, 0x3e00);
+  checkBits(-1.f, 0xbe00);
+  checkBits(1.f + 0x1p-10f, 0x3e01); // halfway rounds up in magnitude
+  checkBits(-1.f - 0x1p-10f, 0xbe01);
+  checkBits(0x1p-31f, 0x0001); // 0x0000 is reserved for zero
+  checkBits(0x1p-32f, 0x0000);
+  checkBits(sofieblas::dlf16::fromBits(0x2f804000u), 0x0001);
+  checkBits(std::numeric_limits<float>::infinity(), 0x7fff);
+  checkBits(-std::numeric_limits<float>::infinity(), 0x7fff);
+  checkBits(std::numeric_limits<float>::quiet_NaN(), 0x7fff);
+
+  for (unsigned raw = 0; raw <= 0xffff; ++raw) {
+    const unsigned magnitude = raw & 0x7fff;
+    if (magnitude == 0 || magnitude == 0x7fff)
+      continue;
+    if (sofieblas::dlf16::encode(sofieblas::dlf16::decode(raw)) != raw) {
+      std::cerr << "  FAIL [dlf16 roundtrip] bits 0x" << std::hex << raw
+                << std::dec << "\n";
+      ++gFailures;
+      break;
+    }
+  }
+
+  alpaka::PlatformCpu platform{};
+  auto dev = alpaka::getDevByIdx(platform, 0u);
+  alpaka::Queue<alpaka::DevCpu, alpaka::Blocking> queue{dev};
+  sofieBLAS<alpaka::TagCpuSerial> blas(queue);
+  static_assert(sizeof(typename decltype(blas)::Dlf16Type) == 2);
+  const Dlf16 a[] = {Dlf16{1.f}, Dlf16{2.f}, Dlf16{3.f}, Dlf16{4.f}};
+  const Dlf16 b[] = {Dlf16{5.f}, Dlf16{6.f}, Dlf16{7.f}, Dlf16{8.f}};
+  const float bias[] = {0.5f, -0.5f};
+  const Dlf16 biasD[] = {Dlf16{0.5f}, Dlf16{-0.5f}};
+  const float input[] = {1.f, 1.f, 1.f, 1.f};
+  const Dlf16 inputD[] = {Dlf16{1.f}, Dlf16{1.f}, Dlf16{1.f}, Dlf16{1.f}};
+  const float expected[] = {24.f, 34.f, 32.f, 46.f};
+  float out[4] = {};
+  blas.matmulDlf16Fp32('N', 'N', 2, 2, 2, 1.f, a, b, 0.5f, bias,
+                       input, out, Epilogue::ReluBias);
+  checkClose(out, expected, 4, "cpu::matmulDlf16Fp32 separate C", 0.f, 0.f);
+  Dlf16 outD[4] = {};
+  blas.matmulDlf16Dlf16('N', 'N', 2, 2, 2, 1.f, a, b, 0.5f, biasD,
+                        inputD, outD, Epilogue::ReluBias);
+  float decoded[4];
+  for (int i = 0; i < 4; ++i)
+    decoded[i] = static_cast<float>(outD[i]);
+  checkClose(decoded, expected, 4, "cpu::matmulDlf16Dlf16 separate C", 0.f,
+             0.f);
+
+  const Dlf16 batchesB[] = {Dlf16{5.f}, Dlf16{6.f}, Dlf16{7.f}, Dlf16{8.f},
+                            Dlf16{1.f}, Dlf16{0.f}, Dlf16{0.f}, Dlf16{1.f}};
+  float batchedOut[8] = {};
+  blas.matmulDlf16Fp32StridedBatched('N', 'N', 2, 2, 2, 1.f, a, 0,
+                                      batchesB, 4, 0.f,
+                                      static_cast<const float *>(nullptr),
+                                      batchedOut, 4, 2);
+  const float expectedBatched[] = {23.f, 34.f, 31.f, 46.f,
+                                   1.f, 2.f, 3.f, 4.f};
+  checkClose(batchedOut, expectedBatched, 8,
+             "cpu::matmulDlf16Fp32StridedBatched", 0.f, 0.f);
+
+  // Each product is representable, but their sum is halfway between DLF16
+  // values. The GEMM must accumulate in float32 and round only at the output.
+  const Dlf16 roundingA[] = {Dlf16{1.f + 0x1p-9f}, Dlf16{0.5f}};
+  const Dlf16 roundingB[] = {Dlf16{0.5f}, Dlf16{1.f},
+                             Dlf16{-0.5f}, Dlf16{-1.f}};
+  const float expectedMidpoint[] = {1.f + 0x1p-10f};
+  float midpointOut[] = {0.f};
+  blas.matmulDlf16Fp32('N', 'N', 1, 1, 2, 1.f, roundingA, roundingB,
+                        0.f, static_cast<const float *>(nullptr), midpointOut);
+  checkClose(midpointOut, expectedMidpoint, 1,
+             "cpu::matmulDlf16Fp32 midpoint", 0.f, 0.f);
+
+  constexpr std::uint16_t expectedRounded[] = {0x3e01, 0xbe01};
+  Dlf16 roundedOut[2] = {};
+  blas.matmulDlf16Dlf16StridedBatched(
+      'N', 'N', 1, 1, 2, 1.f, roundingA, 0, roundingB, 2, 0.f,
+      static_cast<const Dlf16 *>(nullptr), roundedOut, 1, 2);
+  checkDlf16Bits(roundedOut, expectedRounded, 2,
+                 "cpu::matmulDlf16Dlf16StridedBatched midpoint");
+
+  const Dlf16 residual[] = {Dlf16{0.5f}, Dlf16{-0.5f}};
+  Dlf16 separateOut[] = {Dlf16{7.f}, Dlf16{7.f}};
+  blas.matmulDlf16Dlf16StridedBatched(
+      'N', 'N', 1, 1, 2, 1.f, roundingA, 0, roundingB, 2, 1.f,
+      static_cast<const Dlf16 *>(nullptr), residual, separateOut, 1, 2);
+  constexpr std::uint16_t expectedSeparate[] = {0x3f01, 0xbf01};
+  constexpr std::uint16_t expectedResidual[] = {0x3c00, 0xbc00};
+  checkDlf16Bits(separateOut, expectedSeparate, 2,
+                 "cpu::matmulDlf16Dlf16StridedBatched separate C");
+  checkDlf16Bits(residual, expectedResidual, 2,
+                 "cpu::matmulDlf16Dlf16StridedBatched C unchanged");
+}
+
 // int8-output, per-row alpha, strided-batched and fp8 GEMMs
 static void runCpuQuantizedTests() {
   std::cout << "\n=== CPU quantized tests ===\n";
@@ -938,6 +1044,301 @@ static void runCpuFp16Tests() {
                      0.f);
           checkClose(fromHalf(inH).data(), C0.data(), M * N * BATCH,
                      "cpu::matmulFp16Fp16StridedBatched C unchanged" + tag, 0.f,
+                     0.f);
+        }
+  }
+}
+
+// bf16 GEMMs (not gated by the quantization option either)
+static void runCpuBf16Tests() {
+  std::cout << "\n=== CPU bf16 tests ===\n";
+
+  alpaka::PlatformCpu platform{};
+  auto dev = alpaka::getDevByIdx(platform, 0u);
+  alpaka::Queue<alpaka::DevCpu, alpaka::Blocking> queue{dev};
+  using Blas = sofieBLAS<alpaka::TagCpuSerial>;
+  Blas blas(queue); // no {.quantization = true}
+  using Bf16 = typename Blas::Bf16Type;
+  static_assert(sizeof(Bf16) == 2);
+
+  auto toBf16 = [](const std::vector<float> &v) {
+    std::vector<Bf16> h(v.size());
+    for (std::size_t i = 0; i < v.size(); ++i)
+      h[i] = sofieblas::cpu::floatToBf16(v[i]);
+    return h;
+  };
+  auto fromBf16 = [](const std::vector<Bf16> &h) {
+    std::vector<float> v(h.size());
+    for (std::size_t i = 0; i < h.size(); ++i)
+      v[i] = sofieblas::cpu::bf16ToFloat(h[i]);
+    return v;
+  };
+
+  // ---- conversions, over every bfloat16 number ----
+  {
+    bool pass = true;
+    auto fail = [&](const std::string &what, unsigned bits) {
+      std::cerr << "  bf16 " << what << " at bits 0x" << std::hex << bits
+                << std::dec << "\n";
+      pass = false;
+    };
+    for (unsigned b = 0; b < 0x10000; ++b) {
+      const float f = sofieblas::cpu::bf16ToFloat(Bf16{static_cast<uint16_t>(b)});
+      if ((b & 0x7F80u) == 0x7F80u && (b & 0x7Fu)) {
+        if (!std::isnan(f) || !std::isnan(sofieblas::cpu::bf16ToFloat(
+                                  sofieblas::cpu::floatToBf16(f))))
+          fail("NaN", b);
+      } else if (sofieblas::cpu::floatToBf16(f).bits != b)
+        fail("round trip", b);
+    }
+    // a float NaN with its payload only in the low half stays NaN, not
+    // infinity
+    const uint32_t lowNaNBits = 0x7F800001u;
+    float lowNaN;
+    std::memcpy(&lowNaN, &lowNaNBits, sizeof(lowNaN));
+    if (!std::isnan(
+            sofieblas::cpu::bf16ToFloat(sofieblas::cpu::floatToBf16(lowNaN))))
+      fail("NaN with a low payload", lowNaNBits);
+    // between two neighbours: the midpoint (the float with the low half
+    // 0x8000) goes to the even one, a little below it to the lower, a little
+    // above it to the upper; past the largest number that is infinity
+    for (unsigned b = 0; b < 0x7F80u; ++b) {
+      const uint32_t midBits = (b << 16) | 0x8000u;
+      float mid;
+      std::memcpy(&mid, &midBits, sizeof(mid));
+      const unsigned even = (b & 1u) ? b + 1 : b;
+      if (sofieblas::cpu::floatToBf16(mid).bits != even)
+        fail("tie", b);
+      if (sofieblas::cpu::floatToBf16(std::nextafter(mid, 0.f)).bits != b)
+        fail("round down", b);
+      if (sofieblas::cpu::floatToBf16(std::nextafter(mid, INFINITY)).bits !=
+          b + 1)
+        fail("round up", b);
+      if (sofieblas::cpu::floatToBf16(-mid).bits != (0x8000u | even))
+        fail("negative tie", b);
+    }
+    if (pass)
+      std::cout << "  PASS  cpu::bf16 conversions\n";
+    else {
+      std::cerr << "  FAIL [cpu::bf16 conversions]\n";
+      ++gFailures;
+    }
+  }
+
+  // ---- transposes, alpha and beta, epilogues ----
+  {
+    // multiples of 0.25 below 16: exact in bf16, and every sum is exact in
+    // float
+    constexpr int M = 8, N = 4, K = 8;
+    std::vector<float> A(M * K), B(K * N), bias(M), C0(M * N);
+    fillSeq(A.data(), M * K, -2.f, 0.25f);
+    fillSeq(B.data(), K * N, -3.f, 0.25f);
+    fillSeq(bias.data(), M, -4.f, 1.f);
+    fillSeq(C0.data(), M * N, 1.f, 0.25f);
+    const auto bA = toBf16(A), bB = toBf16(B), bBias = toBf16(bias);
+
+    struct Case {
+      char transA, transB;
+      float alpha, beta;
+      Epilogue epilogue;
+      const char *name;
+    };
+    for (Case c : {Case{'N', 'N', 1.f, 0.f, Epilogue::Default, "NN"},
+                   Case{'T', 'N', 1.f, 0.f, Epilogue::Default, "TN"},
+                   Case{'N', 'T', 1.f, 0.f, Epilogue::Default, "NT"},
+                   Case{'T', 'T', 1.f, 0.f, Epilogue::Default, "TT"},
+                   Case{'N', 'N', 0.5f, 1.f, Epilogue::Default,
+                        "alpha=0.5 beta=1"},
+                   Case{'N', 'N', 1.f, 0.f, Epilogue::Bias, "bias"},
+                   Case{'N', 'N', 1.f, 0.f, Epilogue::ReluBias, "relu bias"},
+                   Case{'N', 'N', 1.f, 0.f, Epilogue::Relu, "relu"},
+                   Case{'N', 'N', 1.f, 0.f, Epilogue::GeluBias, "gelu bias"},
+                   Case{'N', 'N', 1.f, 0.f, Epilogue::Gelu, "gelu"}}) {
+      std::vector<float> ref = C0; // beta reads C
+      refEpilogue(ref.data(), A.data(), B.data(), bias.data(), M, N, K, c.alpha,
+                  c.beta, c.transA == 'T', c.transB == 'T', c.epilogue);
+      const bool gelu =
+          c.epilogue == Epilogue::GeluBias || c.epilogue == Epilogue::Gelu;
+      // a last-bit difference in the float GELU can move the bf16 rounding by
+      // one step, at most 2^-7 of the value
+      const float tol = gelu ? 1e-4f : 1e-6f;
+      const float tolBf16 = gelu ? 1.f / 128 : 1e-6f;
+
+      std::vector<float> cF = C0;
+      blas.matmulBf16Fp32(c.transA, c.transB, M, N, K, c.alpha, bA.data(),
+                          bB.data(), c.beta, bias.data(), cF.data(),
+                          c.epilogue);
+      checkClose(cF.data(), ref.data(), M * N,
+                 std::string("cpu::matmulBf16Fp32 ") + c.name, tol, tol);
+
+      // a bf16 C: the float result rounded to bf16
+      auto cB = toBf16(C0);
+      blas.matmulBf16Bf16(c.transA, c.transB, M, N, K, c.alpha, bA.data(),
+                          bB.data(), c.beta, bBias.data(), cB.data(),
+                          c.epilogue);
+      checkClose(fromBf16(cB).data(), fromBf16(toBf16(ref)).data(), M * N,
+                 std::string("cpu::matmulBf16Bf16 ") + c.name, tolBf16,
+                 tolBf16);
+    }
+
+    // the same through alpaka buffers
+    auto bufA = alpaka::allocBuf<Bf16, Idx>(dev, static_cast<Idx>(M * K));
+    auto bufB = alpaka::allocBuf<Bf16, Idx>(dev, static_cast<Idx>(K * N));
+    auto bufBias = alpaka::allocBuf<float, Idx>(dev, static_cast<Idx>(M));
+    auto bufC = alpaka::allocBuf<float, Idx>(dev, static_cast<Idx>(M * N));
+    std::copy(bA.begin(), bA.end(), alpaka::getPtrNative(bufA));
+    std::copy(bB.begin(), bB.end(), alpaka::getPtrNative(bufB));
+    std::copy(bias.begin(), bias.end(), alpaka::getPtrNative(bufBias));
+    fillVal(alpaka::getPtrNative(bufC), M * N, 0.f);
+    std::vector<float> ref(M * N, 0.f);
+    refEpilogue(ref.data(), A.data(), B.data(), bias.data(), M, N, K, 1.f, 0.f,
+                false, false, Epilogue::ReluBias);
+    blas.matmulBf16Fp32('N', 'N', M, N, K, 1.f, bufA, bufB, 0.f, bufBias, bufC,
+                        Epilogue::ReluBias);
+    checkClose(alpaka::getPtrNative(bufC), ref.data(), M * N,
+               "cpu::matmulBf16Fp32 alpaka buffers", 1e-6f, 1e-6f);
+  }
+
+  // ---- the sum is kept in float and rounded to bf16 only at the end ----
+  {
+    // row 0 of A is 256, 1, 1, ..., 1 and B is all ones, so the float sum is
+    // 263. bf16 numbers above 256 are 2 apart, so a sum kept in bf16 cannot
+    // reach 263; written as bf16, 263 rounds to 264.
+    constexpr int M = 8, N = 4, K = 8;
+    std::vector<float> A(M * K, 0.f), B(K * N, 1.f);
+    A[0] = 256.f;
+    for (int p = 1; p < K; ++p)
+      A[p * M] = 1.f;
+    std::vector<float> ref(M * N, 0.f);
+    refMatmul(ref.data(), A.data(), B.data(), M, N, K, 1.f, 0.f, false, false);
+    const auto bA = toBf16(A), bB = toBf16(B);
+    const std::vector<float> zerosF(M * N, 0.f), biasF(M, 0.f);
+
+    auto cF = zerosF;
+    blas.matmulBf16Fp32('N', 'N', M, N, K, 1.f, bA.data(), bB.data(), 0.f,
+                        biasF.data(), cF.data());
+    checkClose(cF.data(), ref.data(), M * N,
+               "cpu::matmulBf16Fp32 sum kept in float (263)", 0.f, 0.f);
+
+    auto cB = toBf16(zerosF);
+    blas.matmulBf16Bf16('N', 'N', M, N, K, 1.f, bA.data(), bB.data(), 0.f,
+                        toBf16(biasF).data(), cB.data());
+    checkClose(fromBf16(cB).data(), fromBf16(toBf16(ref)).data(), M * N,
+               "cpu::matmulBf16Bf16 rounded to bf16 at the end (264)", 0.f,
+               0.f);
+  }
+
+  // ---- a null bias with an epilogue that adds none; one that needs it throws
+  {
+    constexpr int M = 8, N = 4, K = 8;
+    std::vector<float> A(M * K), B(K * N);
+    fillSeq(A.data(), M * K, -2.f, 0.25f);
+    fillSeq(B.data(), K * N, -3.f, 0.25f);
+    const auto bA = toBf16(A), bB = toBf16(B);
+    std::vector<float> ref(M * N, 0.f), actual(M * N, 0.f);
+    refEpilogue(ref.data(), A.data(), B.data(), nullptr, M, N, K, 1.f, 0.f,
+                false, false, Epilogue::Relu);
+    blas.matmulBf16Fp32('N', 'N', M, N, K, 1.f, bA.data(), bB.data(), 0.f,
+                        static_cast<const float *>(nullptr), actual.data(),
+                        Epilogue::Relu);
+    checkClose(actual.data(), ref.data(), M * N, "cpu::matmulBf16Fp32 null bias",
+               1e-6f, 1e-6f);
+    auto cB = toBf16(actual);
+    blas.matmulBf16Bf16('N', 'N', M, N, K, 1.f, bA.data(), bB.data(), 0.f,
+                        static_cast<const Bf16 *>(nullptr), cB.data(),
+                        Epilogue::Relu);
+    checkClose(fromBf16(cB).data(), fromBf16(toBf16(ref)).data(), M * N,
+               "cpu::matmulBf16Bf16 null bias", 1e-6f, 1e-6f);
+    bool threw = false;
+    try {
+      blas.matmulBf16Bf16('N', 'N', M, N, K, 1.f, bA.data(), bB.data(), 0.f,
+                          static_cast<const Bf16 *>(nullptr), cB.data(),
+                          Epilogue::Bias);
+    } catch (const std::invalid_argument &) {
+      threw = true;
+    }
+    if (threw)
+      std::cout << "  PASS  cpu::matmulBf16Bf16 bias epilogue without a bias throws\n";
+    else {
+      std::cerr << "  FAIL [cpu::matmulBf16Bf16 bias epilogue without a bias]\n";
+      ++gFailures;
+    }
+  }
+
+  // ---- strided-batched, A shared and B per batch, then the reverse ----
+  {
+    // the fp16 test's data, exact in bf16: exact float sums, most of them
+    // rounded to bf16
+    constexpr int M = 32, N = 8, K = 40, BATCH = 3;
+    std::vector<float> A(M * K * BATCH), B(K * N * BATCH), bias(M),
+        C0(M * N * BATCH);
+    for (int i = 0; i < M * K * BATCH; ++i)
+      A[i] = static_cast<float>(i * 7 % 29 - 14) / 16.f;
+    for (int i = 0; i < K * N * BATCH; ++i)
+      B[i] = static_cast<float>(i * 5 % 23 - 11) / 32.f;
+    for (int i = 0; i < M; ++i)
+      bias[i] = 0.375f * static_cast<float>(i % 9 - 4);
+    for (int i = 0; i < M * N * BATCH; ++i)
+      C0[i] = 0.5f * static_cast<float>(i % 11 - 5);
+    const auto bA = toBf16(A), bB = toBf16(B), bBias = toBf16(bias);
+
+    for (bool sharedA : {true, false})
+      for (float beta : {0.f, 1.f})
+        for (Epilogue epi :
+             {Epilogue::Default, Epilogue::Bias, Epilogue::ReluBias}) {
+          const long long strideA = sharedA ? 0 : M * K;
+          const long long strideB = sharedA ? K * N : 0;
+          const std::string tag =
+              std::string(sharedA ? " A shared" : " B shared") + " beta=" +
+              std::to_string(static_cast<int>(beta)) + " epilogue " +
+              std::to_string(static_cast<int>(epi));
+          std::vector<float> ref = C0; // beta reads C
+          for (int b = 0; b < BATCH; ++b)
+            refEpilogue(ref.data() + b * M * N, A.data() + b * strideA,
+                        B.data() + b * strideB, bias.data(), M, N, K, 1.f,
+                        beta, true, false, epi);
+
+          auto cF = C0;
+          blas.matmulBf16Fp32StridedBatched('T', 'N', M, N, K, 1.f, bA.data(),
+                                            strideA, bB.data(), strideB, beta,
+                                            bias.data(), cF.data(), M * N,
+                                            BATCH, epi);
+          checkClose(cF.data(), ref.data(), M * N * BATCH,
+                     "cpu::matmulBf16Fp32StridedBatched" + tag, 0.f, 0.f);
+
+          auto cB = toBf16(C0);
+          blas.matmulBf16Bf16StridedBatched('T', 'N', M, N, K, 1.f, bA.data(),
+                                            strideA, bB.data(), strideB, beta,
+                                            bBias.data(), cB.data(), M * N,
+                                            BATCH, epi);
+          checkClose(fromBf16(cB).data(), fromBf16(toBf16(ref)).data(),
+                     M * N * BATCH,
+                     "cpu::matmulBf16Bf16StridedBatched rounded once" + tag,
+                     0.f, 0.f);
+
+          // a separate read-only C: the result goes to D, C keeps its values
+          const auto inF = C0;
+          std::vector<float> outF(M * N * BATCH, 7.f);
+          blas.matmulBf16Fp32StridedBatched('T', 'N', M, N, K, 1.f, bA.data(),
+                                            strideA, bB.data(), strideB, beta,
+                                            bias.data(), inF.data(),
+                                            outF.data(), M * N, BATCH, epi);
+          checkClose(outF.data(), ref.data(), M * N * BATCH,
+                     "cpu::matmulBf16Fp32StridedBatched separate C" + tag, 0.f,
+                     0.f);
+
+          const auto inB = toBf16(C0);
+          auto outB = toBf16(std::vector<float>(M * N * BATCH, 7.f));
+          blas.matmulBf16Bf16StridedBatched('T', 'N', M, N, K, 1.f, bA.data(),
+                                            strideA, bB.data(), strideB, beta,
+                                            bBias.data(), inB.data(),
+                                            outB.data(), M * N, BATCH, epi);
+          checkClose(fromBf16(outB).data(), fromBf16(toBf16(ref)).data(),
+                     M * N * BATCH,
+                     "cpu::matmulBf16Bf16StridedBatched separate C" + tag, 0.f,
+                     0.f);
+          checkClose(fromBf16(inB).data(), C0.data(), M * N * BATCH,
+                     "cpu::matmulBf16Bf16StridedBatched C unchanged" + tag, 0.f,
                      0.f);
         }
   }

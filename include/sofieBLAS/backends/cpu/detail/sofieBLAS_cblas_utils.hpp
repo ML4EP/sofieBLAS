@@ -7,6 +7,7 @@
 #ifdef ALPAKA_ACC_CPU_B_SEQ_T_SEQ_ENABLED
 
 #include "sofieBLAS/core.hpp"
+#include "sofieBLAS/dlf16.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 // The element types of the fp8 and fp16 GEMMs on the CPU: the raw bits of an
 // OCP FP8 E4M3 number, of a bfloat16 number and of an IEEE binary16 number,
@@ -93,6 +95,17 @@ inline float bf16ToFloat(SofieBf16 encoded) {
   return value;
 }
 
+// round to nearest even, NaN stays NaN. bf16 has the exponent range of float,
+// so only a value rounded up past the largest number becomes infinity
+inline SofieBf16 floatToBf16(float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof(bits));
+  if (std::isnan(value)) // keep it NaN when the payload is in the low bits
+    return SofieBf16{static_cast<uint16_t>((bits >> 16) | 0x0040u)};
+  bits += 0x7FFFu + ((bits >> 16) & 1u);
+  return SofieBf16{static_cast<uint16_t>(bits >> 16)};
+}
+
 // exact conversion of the binary16 bits to float
 inline float fp16ToFloat(SofieFp16 encoded) {
   const unsigned signBit = encoded.bits >> 15,
@@ -135,6 +148,22 @@ inline SofieFp16 floatToFp16(float value) {
   }
   return SofieFp16{static_cast<uint16_t>(signBit | ((exponent + 15) << 10) |
                                          (quantized - 1024u))};
+}
+
+// the conversions of the 16-bit float types, picked by type
+inline float toFloat(SofieFp16 encoded) { return fp16ToFloat(encoded); }
+inline float toFloat(SofieBf16 encoded) { return bf16ToFloat(encoded); }
+inline float toFloat(SofieDlf16 encoded) { return static_cast<float>(encoded); }
+
+template <typename T16> T16 fromFloat(float value) {
+  if constexpr (std::is_same_v<T16, SofieFp16>)
+    return floatToFp16(value);
+  else if constexpr (std::is_same_v<T16, SofieBf16>)
+    return floatToBf16(value);
+  else {
+    static_assert(std::is_same_v<T16, SofieDlf16>);
+    return SofieDlf16{value};
+  }
 }
 
 inline void checkLeadingDims(char transa, char transb, unsigned int m,

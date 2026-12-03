@@ -1,11 +1,11 @@
 #pragma once
 
 // The GEMMs behind the GPU backends' public API: BlasLtImpl runs the int8,
-// fp8 and fp16 multiplies on the vendor library or the native fallback, and
-// probes which configurations the vendor library has kernels for. It builds on
-// BlasLtBase (sofieBLAS_blaslt_utils.hpp). The Api table and the check macros
-// SOFIEBLAS_CHECK_LT / SOFIEBLAS_CHECK_RT come from the vendor header, which
-// includes this file after defining them.
+// fp8, fp16 and bf16 multiplies on the vendor library or the native fallback,
+// and probes which configurations the vendor library has kernels for. It
+// builds on BlasLtBase (sofieBLAS_blaslt_utils.hpp). The Api table and the
+// check macros SOFIEBLAS_CHECK_LT / SOFIEBLAS_CHECK_RT come from the vendor
+// header, which includes this file after defining them.
 
 #include <cstddef>
 #include <cstdint>
@@ -308,35 +308,37 @@ protected:
                       strideB, C, strideC, batchCount, params);
   }
 
-  // the shared body of the fp16 GEMMs: fp16 A and B, the sum and the scale in
-  // float, a beta, and a float or fp16 D with a bias of the same type (one
-  // value per row of D, shared by the batches). beta reads inputC, or D itself
-  // when inputC is null; both have D's layout. The vendor library runs it
-  // when it has a kernel for the configuration, as one call or one
-  // strided-batched call; otherwise, and with forceNative, the fallback does.
-  template <typename TOut>
-  void executeFp16(char transa, char transb, unsigned int m, unsigned int n,
-                   unsigned int k, float alpha, const __half *A,
-                   long long strideA, const __half *B, long long strideB,
-                   float beta, const TOut *bias, const TOut *inputC, TOut *C,
-                   long long strideC, int batchCount, Epilogue epilogue) {
+  // the shared body of the fp16 and bf16 GEMMs: A and B in T16 (__half or
+  // Api::Bf16), the sum and the scale in float, a beta, and a float or T16 D
+  // with a bias of the same type (one value per row of D, shared by the
+  // batches). beta reads inputC, or D itself when inputC is null; both have
+  // D's layout. The vendor library runs it when it has a kernel for the
+  // configuration, as one call or one strided-batched call; otherwise, and
+  // with forceNative, the fallback does.
+  template <typename T16, typename TOut>
+  void executeFp16OrBf16(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         const T16 *A, long long strideA, const T16 *B,
+                         long long strideB, float beta, const TOut *bias,
+                         const TOut *inputC, TOut *C, long long strideC,
+                         int batchCount, Epilogue epilogue) {
     if (batchCount < 1)
       throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
     const auto apiEpilogue = toApiEpilogue(epilogue);
     if (usesBias(apiEpilogue) && !bias)
       throw std::invalid_argument("sofieBLAS: bias epilogue without a bias.");
-    const auto typeD =
-        std::is_same_v<TOut, __half> ? Api::RealF16 : Api::RealF32;
+    const auto typeAB =
+        std::is_same_v<T16, __half> ? Api::RealF16 : Api::RealBF16;
+    const auto typeD = std::is_same_v<TOut, float> ? Api::RealF32 : typeAB;
     // With a half D, beta != 0 and a bias, cuBLASLt rounds alpha * sum +
     // beta * C to half before it adds the bias; the fallback rounds once.
-    // Both are accepted (see matmulFp16Fp16).
+    // Both are accepted (see matmulFp16Fp16), and the same for a bf16 D.
     if (!forceNative) {
       if (batchCount == 1) {
         const auto setup = prepareMatmul(
             charToTranspose(transa), charToTranspose(transb), apiEpilogue, bias,
             layoutKeyA(transa, m, k), layoutKeyB(transb, k, n), {m, n}, 0, 0,
-            Api::ComputeF32, Api::RealF32, Api::RealF16, typeD, typeD, false,
-            false);
+            Api::ComputeF32, Api::RealF32, typeAB, typeD, typeD, false, false);
         if (setup.algo) {
           launchMatmul(setup, &alpha, A, B, &beta, inputC ? inputC : C, C,
                        true);
@@ -345,12 +347,33 @@ protected:
       } else if (auto *batched = getOrComputeQuantBatched(
                      transa, transb, m, n, k, strideA, strideB, strideC,
                      batchCount, epilogue, Api::ComputeF32, Api::RealF32,
-                     Api::RealF16, typeD, typeD, false)) {
+                     typeAB, typeD, typeD, false)) {
         executeQuantBatched(*batched, &alpha, A, B, &beta, bias, C, epilogue,
                             nullptr, nullptr, inputC);
         return;
       }
     }
+    auto params = Fallback::epilogueParams(epilogue, alpha, nullptr, nullptr,
+                                           nullptr, nullptr, bias);
+    params.beta = beta;
+    params.inputC = inputC;
+    fallback.fp16(safeVendor(), transa, transb, m, n, k, A, strideA, B, strideB,
+                  C, batchCount == 1 ? static_cast<long long>(m) * n : strideC,
+                  batchCount, params);
+  }
+
+  // DLFloat16 has no cuBLASLt or hipBLASLt type, so always use the native
+  // fallback and round once when writing a DLFloat16 result.
+  template <typename TOut>
+  void executeDlf16(char transa, char transb, unsigned int m, unsigned int n,
+                    unsigned int k, float alpha, const SofieDlf16 *A,
+                    long long strideA, const SofieDlf16 *B, long long strideB,
+                    float beta, const TOut *bias, const TOut *inputC, TOut *C,
+                    long long strideC, int batchCount, Epilogue epilogue) {
+    if (batchCount < 1)
+      throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
+    if (usesBias(toApiEpilogue(epilogue)) && !bias)
+      throw std::invalid_argument("sofieBLAS: bias epilogue without a bias.");
     auto params = Fallback::epilogueParams(epilogue, alpha, nullptr, nullptr,
                                            nullptr, nullptr, bias);
     params.beta = beta;

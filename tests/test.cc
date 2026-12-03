@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -150,6 +151,24 @@ static void checkClose(const float *actual, const float *expected, int n,
       std::cerr << "  FAIL [" << name << "] idx=" << i
                 << " actual=" << actual[i] << " expected=" << expected[i]
                 << " diff=" << diff << "\n";
+      pass = false;
+    }
+  }
+  if (pass)
+    std::cout << "  PASS  " << name << "\n";
+  else
+    ++gFailures;
+}
+
+static void checkDlf16Bits(const SofieDlf16 *actual,
+                           const std::uint16_t *expected, int n,
+                           const std::string &name) {
+  bool pass = true;
+  for (int i = 0; i < n; ++i) {
+    if (actual[i].bits != expected[i]) {
+      std::cerr << "  FAIL [" << name << "] idx=" << i << " actual=0x"
+                << std::hex << actual[i].bits << " expected=0x" << expected[i]
+                << std::dec << "\n";
       pass = false;
     }
   }
@@ -403,6 +422,23 @@ static std::vector<float> fromHalf(const __half *h, std::size_t n) {
   return v;
 }
 
+// the same with the bf16 helpers of cuda_bf16.h / hip_bf16.h, whose type
+// (__nv_bfloat16 / __hip_bfloat16) is the backend's Bf16Type
+static auto toBf16(const std::vector<float> &v) {
+  std::vector<decltype(__float2bfloat16(0.f))> h(v.size());
+  for (std::size_t i = 0; i < v.size(); ++i)
+    h[i] = __float2bfloat16(v[i]);
+  return h;
+}
+
+template <typename TBf16>
+static std::vector<float> fromBf16(const TBf16 *h, std::size_t n) {
+  std::vector<float> v(n);
+  for (std::size_t i = 0; i < n; ++i)
+    v[i] = __bfloat162float(h[i]);
+  return v;
+}
+
 #include "gpu/unit_test.tpp"
 #endif
 
@@ -415,6 +451,8 @@ int main() {
   runCpuTests();
   runCpuQuantizedTests();
   runCpuFp16Tests();
+  runCpuBf16Tests();
+  runCpuDlf16Tests();
 #endif
 #ifdef ALPAKA_ACC_GPU_CUDA_ENABLED
   runGpuTests<alpaka::TagGpuCudaRt>();
