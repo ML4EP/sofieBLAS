@@ -93,22 +93,27 @@ public:
                                 C, strideC, batchCount, params);
   }
 
-  // fp16 A and B, a float or fp16 C; params may carry a beta, for which the
-  // epilogue reads C (or params.inputC) before writing it
+  // fp16 or bf16 A and B, a float or 16-bit C; params may carry a beta, for
+  // which the epilogue reads C (or params.inputC) before writing it. bf16 goes
+  // straight to the native GEMM: the vendor float sum reused here is fp16 only
   template <typename TSafe, typename THalf, typename TOut, typename TBias>
-  void fp16(TSafe &&safeVendor, char transa, char transb, unsigned int m,
-            unsigned int n, unsigned int k, const THalf *A, long long strideA,
-            const THalf *B, long long strideB, TOut *C, long long strideC,
-            int batchCount, EpilogueParams<TBias> const &params) {
-    if (safeVendor.fp16Fp32Available()) {
-      const long long outputElementCount = static_cast<long long>(m) * n;
-      auto *sumBuffer = static_cast<float *>(
-          native.scratch(static_cast<std::size_t>(outputElementCount) *
-                         batchCount * sizeof(float)));
-      if (safeVendor.fp16Fp32(transa, transb, m, n, k, A, strideA, B, strideB,
-                              sumBuffer, outputElementCount, batchCount)) {
-        native.epilogue(sumBuffer, C, m, n, batchCount, strideC, params);
-        return;
+  void fp16([[maybe_unused]] TSafe &&safeVendor, char transa, char transb,
+            unsigned int m, unsigned int n, unsigned int k, const THalf *A,
+            long long strideA, const THalf *B, long long strideB, TOut *C,
+            long long strideC, int batchCount,
+            EpilogueParams<TBias> const &params) {
+    if constexpr (std::is_same_v<THalf, typename std::decay_t<TSafe>::Half>) {
+      if (safeVendor.fp16Fp32Available()) {
+        const long long outputElementCount = static_cast<long long>(m) * n;
+        auto *sumBuffer = static_cast<float *>(
+            native.scratch(static_cast<std::size_t>(outputElementCount) *
+                           batchCount * sizeof(float)));
+        if (safeVendor.fp16Fp32(transa, transb, m, n, k, A, strideA, B,
+                                strideB, sumBuffer, outputElementCount,
+                                batchCount)) {
+          native.epilogue(sumBuffer, C, m, n, batchCount, strideC, params);
+          return;
+        }
       }
     }
     native.template gemm<float>(transa, transb, m, n, k, A, strideA, B, strideB,
