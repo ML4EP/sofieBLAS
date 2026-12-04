@@ -93,6 +93,29 @@ static void runCpuTests() {
   }
   checkClose(C, ref.data(), M * N, "cpu::matmul beta=0.5");
 
+  // --- matmulrelu NN beta=0 & beta=1 (mixed signs to verify ReLU clamp) ---
+  {
+    auto hAn = alpaka::allocBuf<float, Idx>(dev, static_cast<Idx>(M * K));
+    float *An = alpaka::getPtrNative(hAn);
+    for (int i = 0; i < M * K; ++i)
+      An[i] = (i % 2 == 0 ? 1.f : -1.5f) * static_cast<float>((i % 5) + 1);
+
+    fillVal(C, M * N, 0.f);
+    blas.matmulrelu('N', 'N', M, N, K, 1.f, hAn, hB, 0.f, hC);
+    std::fill(ref.begin(), ref.end(), 0.f);
+    refMatmul(ref.data(), An, B, M, N, K, 1.f, 0.f, false, false);
+    for (auto &v : ref) v = v > 0.f ? v : 0.f;
+    checkClose(C, ref.data(), M * N, "cpu::matmulrelu NN beta=0");
+
+    for (int i = 0; i < M * N; ++i)
+      C[i] = (i % 3 == 0 ? 5.f : -3.f);
+    std::copy(C, C + M * N, ref.begin());
+    refMatmul(ref.data(), An, B, M, N, K, 1.f, 1.f, false, false);
+    for (auto &v : ref) v = v > 0.f ? v : 0.f;
+    blas.matmulrelu('N', 'N', M, N, K, 1.f, An, B, 1.f, C);
+    checkClose(C, ref.data(), M * N, "cpu::matmulrelu NN beta=1 raw ptr");
+  }
+
   // --- gemm NN (beta=0, no prior accumulation) ---
   fillVal(C, M * N, 0.f);
   fillSeq(bias, M * N, 0.1f, 0.1f);

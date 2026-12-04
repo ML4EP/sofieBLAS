@@ -80,6 +80,36 @@ public:
                 beta, alpaka::getPtrNative(C), static_cast<int>(m));
   }
 
+  // C = relu(alpha * op(A) * op(B) + beta * C)  (no bias, leading dims inferred)
+  template <typename T, typename TIdx>
+  inline void matmulrelu(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         alpaka::BufCpu<T, alpaka::DimInt<1u>, TIdx> const &A,
+                         alpaka::BufCpu<T, alpaka::DimInt<1u>, TIdx> const &B,
+                         float beta,
+                         alpaka::BufCpu<T, alpaka::DimInt<1u>, TIdx> &C) {
+    matmul(transa, transb, m, n, k, alpha, A, B, beta, C);
+    float *cPtr = alpaka::getPtrNative(C);
+    for (unsigned int i = 0; i < m * n; ++i)
+      cPtr[i] = cPtr[i] > 0.0f ? cPtr[i] : 0.0f;
+  }
+
+  template <typename T, typename TIdx>
+  inline void matmulrelu(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha,
+      alpaka::ViewPlainPtr<alpaka::DevCpu, T, alpaka::DimInt<1u>, TIdx> const
+          &A,
+      alpaka::ViewPlainPtr<alpaka::DevCpu, T, alpaka::DimInt<1u>, TIdx> const
+          &B,
+      float beta,
+      alpaka::ViewPlainPtr<alpaka::DevCpu, T, alpaka::DimInt<1u>, TIdx> &C) {
+    matmul(transa, transb, m, n, k, alpha, A, B, beta, C);
+    float *cPtr = alpaka::getPtrNative(C);
+    for (unsigned int i = 0; i < m * n; ++i)
+      cPtr[i] = cPtr[i] > 0.0f ? cPtr[i] : 0.0f;
+  }
+
   // C = alpha * op(A) * op(B) + beta * bias + bias_vec  (bias_vec broadcast per
   // row)
   template <typename T, typename TIdx>
@@ -764,6 +794,15 @@ public:
   }
 
   template <typename T>
+  inline void matmulrelu(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         T const *A, T const *B, float beta, T *C) {
+    matmul(transa, transb, m, n, k, alpha, A, B, beta, C);
+    for (unsigned int i = 0; i < m * n; ++i)
+      C[i] = C[i] > 0.0f ? C[i] : 0.0f;
+  }
+
+  template <typename T>
   inline void gemm(char transa, char transb, unsigned int m, unsigned int n,
                    unsigned int k, float alpha, T const *A, T const *B,
                    float beta, T *bias, T *C) {
@@ -811,6 +850,16 @@ public:
                 static_cast<int>(n), static_cast<int>(k), alpha, A,
                 static_cast<int>(lda), B, static_cast<int>(ldb), beta, C,
                 static_cast<int>(m));
+  }
+
+  template <typename T>
+  inline void matmulrelu(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         T const *A, unsigned int lda, T const *B,
+                         unsigned int ldb, float beta, T *C) {
+    matmul(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C);
+    for (unsigned int i = 0; i < m * n; ++i)
+      C[i] = C[i] > 0.0f ? C[i] : 0.0f;
   }
 
   template <typename T>
