@@ -101,6 +101,38 @@ static void runGpuTests(BlasOptions options = {.quantization = true}) {
   blas.matmul('N', 'N', M, N, K, 2.5f, dA, dB, 0.f, dC);
   verify("matmul alpha=2.5");
 
+  // ---- matmulrelu NN beta=0 & beta=1 (mixed signs to verify ReLU clamp) ----
+  {
+    auto hAn = alpaka::allocBuf<float, Idx>(hostDev, static_cast<Idx>(M * K));
+    float *An = alpaka::getPtrNative(hAn);
+    for (int i = 0; i < M * K; ++i)
+      An[i] = (i % 2 == 0 ? 1.f : -1.5f) * static_cast<float>((i % 5) + 1);
+    auto dAn = alpaka::allocAsyncBuf<float, Idx>(queue, static_cast<Idx>(M * K));
+    alpaka::memcpy(queue, dAn, hAn);
+    alpaka::wait(queue);
+
+    blas.addOperationConfig(M, N, K, ldaFor('N', M, K), ldbFor('N', K, N), M,
+                            'N', 'N', Epilogue::Relu);
+
+    std::fill(ref.begin(), ref.end(), 0.f);
+    refMatmul(ref.data(), An, B, M, N, K, 1.f, 0.f, false, false);
+    for (auto &v : ref) v = v > 0.f ? v : 0.f;
+    blas.matmulrelu('N', 'N', M, N, K, 1.f, dAn, dB, 0.f, dC);
+    verify("matmulrelu NN beta=0");
+
+    // Pre-populate C with mixed-sign bias-like offsets and test beta=1
+    for (int i = 0; i < M * N; ++i)
+      C[i] = (i % 3 == 0 ? 5.f : -3.f);
+    alpaka::memcpy(queue, dC, hC);
+    alpaka::wait(queue);
+    std::copy(C, C + M * N, ref.begin());
+    refMatmul(ref.data(), An, B, M, N, K, 1.f, 1.f, false, false);
+    for (auto &v : ref) v = v > 0.f ? v : 0.f;
+    blas.matmulrelu('N', 'N', M, N, K, 1.f, alpaka::getPtrNative(dAn),
+                    alpaka::getPtrNative(dB), 1.f, alpaka::getPtrNative(dC));
+    verify("matmulrelu NN beta=1 raw ptr");
+  }
+
   // ---- gemm NN beta=0 ----
   fillSeq(bias, M * N, 0.1f, 0.1f);
   alpaka::memcpy(queue, dBias, hBias);

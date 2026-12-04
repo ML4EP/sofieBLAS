@@ -185,6 +185,28 @@ public:
                   layoutKeyA(transa, m, k), layoutKeyB(transb, k, n), {m, n});
   }
 
+  // No-bias ReLU epilogue: C = relu(alpha * op(A) * op(B) + beta * C).
+  template <typename TA, typename TB, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmulrelu(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         TA const &A, TB const &B, float beta, TC &C) {
+    auto *cPtr = alpaka::getPtrNative(C);
+    executeMatmul(charToTranspose(transa), charToTranspose(transb),
+                  Api::EpilogueRelu, &alpha, alpaka::getPtrNative(A),
+                  alpaka::getPtrNative(B), &beta, cPtr, cPtr, nullptr,
+                  layoutKeyA(transa, m, k), layoutKeyB(transb, k, n), {m, n});
+  }
+
+  template <typename T>
+  inline void matmulrelu(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         T const *A, T const *B, float beta, T *C) {
+    executeMatmul(charToTranspose(transa), charToTranspose(transb),
+                  Api::EpilogueRelu, &alpha, A, B, &beta, C, C, nullptr,
+                  layoutKeyA(transa, m, k), layoutKeyB(transb, k, n), {m, n});
+  }
+
   // Variants taking the leading dimensions lda and ldb of A and B (column-major,
   // as the physical rows of the matrix: lda >= m for 'N', >= k for 'T'; ldb >= k
   // for 'N', >= n for 'T'). C is dense.
@@ -226,6 +248,17 @@ public:
                      T const *B, unsigned int ldb, float beta, T *C) {
     executeMatmul(charToTranspose(transa), charToTranspose(transb),
                   Api::EpilogueDefault, &alpha, A, B, &beta, C, C, nullptr,
+                  layoutKeyA(transa, m, k), layoutKeyB(transb, k, n), {m, n},
+                  lda, ldb);
+  }
+
+  template <typename T>
+  inline void matmulrelu(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         T const *A, unsigned int lda, T const *B,
+                         unsigned int ldb, float beta, T *C) {
+    executeMatmul(charToTranspose(transa), charToTranspose(transb),
+                  Api::EpilogueRelu, &alpha, A, B, &beta, C, C, nullptr,
                   layoutKeyA(transa, m, k), layoutKeyB(transb, k, n), {m, n},
                   lda, ldb);
   }
@@ -276,6 +309,18 @@ public:
            static_cast<const float *>(alpaka::getPtrNative(A)), lda,
            static_cast<const float *>(alpaka::getPtrNative(B)), ldb, beta,
            static_cast<float *>(alpaka::getPtrNative(C)));
+  }
+
+  template <typename TA, typename TB, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmulrelu(char transa, char transb, unsigned int m,
+                         unsigned int n, unsigned int k, float alpha,
+                         TA const &A, unsigned int lda, TB const &B,
+                         unsigned int ldb, float beta, TC &C) {
+    matmulrelu(transa, transb, m, n, k, alpha,
+               static_cast<const float *>(alpaka::getPtrNative(A)), lda,
+               static_cast<const float *>(alpaka::getPtrNative(B)), ldb, beta,
+               static_cast<float *>(alpaka::getPtrNative(C)));
   }
 
   // Batched multiply with a fused epilogue: for every batch b in
