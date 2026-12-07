@@ -950,8 +950,9 @@ static void runGpuQuantizedTests(BlasOptions options = {.quantization = true}) {
   using PlatformAcc = alpaka::Platform<Acc>;
   using Blas = sofieBLAS<TTag>;
   using Fp8 = typename Blas::Fp8E4M3Type;
+  using E5m2 = typename Blas::Fp8E5M2Type;
   using Bf16 = typename Blas::Bf16Type;
-  static_assert(sizeof(Fp8) == 1 && sizeof(Bf16) == 2);
+  static_assert(sizeof(Fp8) == 1 && sizeof(E5m2) == 1 && sizeof(Bf16) == 2);
   // some hip architectures (e.g., gfx942) take FNUZ fp8 data, the others OCP: the reference follows
   constexpr bool fnuz = Blas::Fp8IsFnuz;
   std::cout << "  fp8 format: " << (fnuz ? "FNUZ" : "OCP") << "\n";
@@ -1292,5 +1293,166 @@ static void runGpuQuantizedTests(BlasOptions options = {.quantization = true}) {
         checkClose(download(dCF, M * N * BATCH).data(), expected.data(),
                    M * N * BATCH, name, 1e-3f, 1e-2f);
       }
+  }
+
+  // ---- E5M2 and mixed FP8 inputs, through vendor selection and forceNative ----
+  {
+    const float alpha = 0.5f;
+    const std::vector<float> scales{0.03125f, 0.125f, 0.25f};
+    const float large[] = {512.f, -768.f, 1.25f, -1.75f, 0x1p-16f};
+    std::vector<float> a4(M * K * BATCH), a5(a4.size());
+    std::vector<float> b4(K * N * BATCH), b5(b4.size()), bias(M);
+    std::vector<Fp8> A4(a4.size()), B4(b4.size());
+    std::vector<E5m2> A5(a5.size()), B5(b5.size());
+    std::vector<Bf16> biasBf16(M);
+    for (std::size_t i = 0; i < a4.size(); ++i) {
+      a4[i] = static_cast<float>(int(i * 7 % 13) - 6) * 0.25f;
+      a5[i] = large[i % 5];
+      A4[i] = static_cast<Fp8>(a4[i]);
+      A5[i] = static_cast<E5m2>(a5[i]);
+    }
+    for (std::size_t i = 0; i < b4.size(); ++i) {
+      b4[i] = static_cast<float>(int(i * 3 % 11) - 5) * 0.5f;
+      b5[i] = large[(i * 3 + 1) % 5];
+      B4[i] = static_cast<Fp8>(b4[i]);
+      B5[i] = static_cast<E5m2>(b5[i]);
+    }
+    fillSeq(bias.data(), M, -2.f, 0.25f);
+    for (int i = 0; i < M; ++i)
+      biasBf16[i] = static_cast<Bf16>(bias[i]);
+    auto dBias = upload(biasBf16);
+    auto dScales = upload(scales);
+    auto dScaleA = upload(std::vector<float>{scales[0]});
+    auto dScaleB = upload(std::vector<float>{scales[1]});
+    const float *sA = alpaka::getPtrNative(dScales), *sB = sA + 1, *sD = sA + 2;
+    auto checkInputs = [&](const auto &a, const auto &b, const auto &fa,
+                           const auto &fb, const std::string &pair) {
+      auto da = upload(a);
+      auto db = upload(b);
+      auto dc = upload(std::vector<float>(M * N, 0.f));
+      for (bool tA : {true, false})
+        for (Epilogue epi : {Epilogue::Default, Epilogue::Bias, Epilogue::ReluBias,
+                             Epilogue::GeluBias, Epilogue::Relu, Epilogue::Gelu}) {
+          const std::string name = "FP8 " + pair + (tA ? " TN" : " NN") +
+                                   " epilogue " + std::to_string(static_cast<int>(epi));
+          std::vector<float> expected(M * N);
+          refEpilogue(expected.data(), fa.data(), fb.data(), bias.data(), M, N,
+                       K, alpha * scales[0] * scales[1], 0.f, tA, false, epi);
+          blas.matmulFp8Fp32(tA ? 'T' : 'N', 'N', M, N, K, alpha, da, dScaleA,
+                             db, dScaleB, dBias, dc, epi);
+          checkClose(download(dc, M * N).data(), expected.data(), M * N,
+                     name + " buffers", 1e-3f, 1e-2f);
+          blas.matmulFp8Fp32(tA ? 'T' : 'N', 'N', M, N, K, alpha,
+                             alpaka::getPtrNative(da), sA, alpaka::getPtrNative(db),
+                             sB, alpaka::getPtrNative(dBias), alpaka::getPtrNative(dc), epi);
+          checkClose(download(dc, M * N).data(), expected.data(), M * N, name,
+                     1e-3f, 1e-2f);
+          if (!tA || (epi != Epilogue::Default && epi != Epilogue::Bias))
+            continue;
+          auto checkOutput = [&](auto &output, const std::string &type,
+                                 float scale, float maximum, float rtol, float atol) {
+            const auto actual = download(output, M * N);
+            std::vector<float> decoded(M * N), rounded(M * N);
+            for (int i = 0; i < M * N; ++i) {
+              decoded[i] = static_cast<float>(actual[i]);
+              rounded[i] = std::max(-maximum, std::min(maximum, scale * expected[i]));
+            }
+            checkClose(decoded.data(), rounded.data(), M * N, name + " " + type,
+                       rtol, atol);
+          };
+          auto dHalf = upload(std::vector<typename Blas::Fp16Type>(M * N));
+          auto dBf16 = upload(std::vector<Bf16>(M * N));
+          auto dE4m3 = upload(std::vector<Fp8>(M * N));
+          auto dE5m2 = upload(std::vector<E5m2>(M * N));
+          blas.matmulFp8Fp16('T', 'N', M, N, K, alpha, alpaka::getPtrNative(da), sA,
+                             alpaka::getPtrNative(db), sB, alpaka::getPtrNative(dBias),
+                             alpaka::getPtrNative(dHalf), epi);
+          checkOutput(dHalf, "FP16 output", 1.f, 65504.f, 1.f / 2048.f, 0x1p-25f);
+          blas.matmulFp8Bf16('T', 'N', M, N, K, alpha, alpaka::getPtrNative(da), sA,
+                             alpaka::getPtrNative(db), sB, alpaka::getPtrNative(dBias),
+                             alpaka::getPtrNative(dBf16), epi);
+          checkOutput(dBf16, "BF16 output", 1.f, 1e30f, 1.f / 256.f, 1e-5f);
+          blas.matmulFp8Fp8('T', 'N', M, N, K, alpha, alpaka::getPtrNative(da), sA,
+                            alpaka::getPtrNative(db), sB, alpaka::getPtrNative(dBias),
+                            alpaka::getPtrNative(dE4m3), sD, epi);
+          checkOutput(dE4m3, "E4M3 output", scales[2], refFp8Max(fnuz),
+                      1.f / 16.f, 0x1p-10f);
+          blas.matmulFp8E5m2('T', 'N', M, N, K, alpha, alpaka::getPtrNative(da), sA,
+                             alpaka::getPtrNative(db), sB, alpaka::getPtrNative(dBias),
+                             alpaka::getPtrNative(dE5m2), sD, epi);
+          checkOutput(dE5m2, "E5M2 output", scales[2], 57344.f,
+                      1.f / 8.f, 0x1p-17f);
+        }
+      for (bool sharedA : {true, false}) {
+        const long long strideA = sharedA ? 0 : M * K;
+        const long long strideB = sharedA ? K * N : 0;
+        constexpr int strideC = M * N + 3;
+        std::vector<float> expected(strideC * BATCH, 99.f);
+        for (int batch = 0; batch < BATCH; ++batch) {
+          std::fill_n(expected.data() + batch * strideC, M * N, 0.f);
+          refEpilogue(expected.data() + batch * strideC,
+                       fa.data() + batch * strideA, fb.data() + batch * strideB,
+                       bias.data(), M, N, K, alpha * scales[0] * scales[1], 0.f,
+                       true, false, Epilogue::ReluBias);
+        }
+        auto output = upload(std::vector<float>(strideC * BATCH, 99.f));
+        blas.matmulFp8Fp32StridedBatched(
+            'T', 'N', M, N, K, alpha, alpaka::getPtrNative(da), sA, strideA,
+            alpaka::getPtrNative(db), sB, strideB, alpaka::getPtrNative(dBias),
+            alpaka::getPtrNative(output), strideC, BATCH, Epilogue::ReluBias);
+        checkClose(download(output, strideC * BATCH).data(), expected.data(),
+                   expected.size(), "FP8 batched " + pair +
+                   (sharedA ? " A shared" : " B shared"), 1e-3f, 1e-2f);
+      }
+    };
+    checkInputs(A5, B5, a5, b5, "E5M2 x E5M2");
+    checkInputs(A5, B4, a5, b4, "E5M2 x E4M3");
+    checkInputs(A4, B5, a4, b5, "E4M3 x E5M2");
+
+    auto dOne = upload(std::vector<float>{1.f});
+    // The smallest E5M2 inputs become FP16 subnormals in a vendor fallback.
+    const float tiny = fnuz ? 0x1p-17f : 0x1p-16f;
+    auto dTinyA = upload(std::vector<E5m2>(M * K, E5m2{tiny}));
+    auto dTinyB = upload(std::vector<E5m2>(K * N, E5m2{tiny}));
+    auto dOneA = upload(std::vector<Fp8>(M * K, Fp8{1.f}));
+    auto dOneB = upload(std::vector<Fp8>(K * N, Fp8{1.f}));
+    auto dOneB5 = upload(std::vector<E5m2>(K * N, E5m2{1.f}));
+    auto checkTiny = [&](auto &a, auto &b, const std::string &pair) {
+      auto output = upload(std::vector<float>(M * N, 0.f));
+      blas.matmulFp8Fp32(
+          'T', 'N', M, N, K, 1.f, alpaka::getPtrNative(a),
+          alpaka::getPtrNative(dOne), alpaka::getPtrNative(b),
+          alpaka::getPtrNative(dOne), static_cast<const Bf16 *>(nullptr),
+          alpaka::getPtrNative(output));
+      const std::vector<float> expected(M * N, K * tiny);
+      checkClose(download(output, M * N).data(), expected.data(), M * N,
+                 "FP8 smallest subnormal " + pair, 0.f, 0.f);
+    };
+    checkTiny(dTinyA, dOneB, "E5M2 x E4M3");
+    checkTiny(dOneA, dTinyB, "E4M3 x E5M2");
+    checkTiny(dTinyA, dOneB5, "E5M2 x E5M2");
+
+    // 1.25 * 0.5 + 1 * 0.5 is an exact E5M2 midpoint: ties round to even.
+    auto dA = upload(std::vector<E5m2>{E5m2{1.25f}, E5m2{1.f}});
+    for (float sign : {1.f, -1.f}) {
+      auto dB = upload(std::vector<Fp8>{Fp8{sign * 0.5f}, Fp8{sign * 0.5f}});
+      auto dOut = upload(std::vector<E5m2>(1));
+      blas.matmulFp8E5m2(
+          'N', 'N', 1, 1, 2, 1.f, alpaka::getPtrNative(dA),
+          alpaka::getPtrNative(dOne), alpaka::getPtrNative(dB),
+          alpaka::getPtrNative(dOne), static_cast<const Bf16 *>(nullptr),
+          alpaka::getPtrNative(dOut), alpaka::getPtrNative(dOne));
+      const auto actual = download(dOut, 1);
+      uint8_t bits;
+      std::memcpy(&bits, static_cast<const void *>(actual.data()), 1);
+      const uint8_t expected = (fnuz ? 0x40 : 0x3C) | (sign < 0.f ? 0x80 : 0);
+      if (bits == expected)
+        std::cout << "  PASS  FP8 E5M2 midpoint sign=" << sign << "\n";
+      else {
+        std::cerr << "  FAIL [FP8 E5M2 midpoint] bits=" << int(bits)
+                  << " expected=" << int(expected) << "\n";
+        ++gFailures;
+      }
+    }
   }
 }

@@ -114,9 +114,10 @@ inline void executeInt8Out(char transa, char transb, unsigned int m,
 
 // float C of the fp8 GEMMs: decode A and B, multiply in float with alpha *
 // scaleA * scaleB, then add the bias and apply the epilogue
+template <typename TA, typename TB>
 inline void executeFp8(char transa, char transb, unsigned int m, unsigned int n,
-                       unsigned int k, float alpha, const SofieFp8E4M3 *A,
-                       const float *scaleA, const SofieFp8E4M3 *B,
+                       unsigned int k, float alpha, const TA *A,
+                       const float *scaleA, const TB *B,
                        const float *scaleB, const SofieBf16 *bias, float *C,
                        Epilogue epilogue) {
   if (epilogueUsesBias(epilogue) && !bias)
@@ -125,9 +126,9 @@ inline void executeFp8(char transa, char transb, unsigned int m, unsigned int n,
   const std::size_t sizeB = static_cast<std::size_t>(k) * n;
   std::vector<float> floatA(sizeA), floatB(sizeB);
   for (std::size_t i = 0; i < sizeA; ++i)
-    floatA[i] = fp8E4M3ToFloat(A[i]);
+    floatA[i] = fp8ToFloat(A[i]);
   for (std::size_t i = 0; i < sizeB; ++i)
-    floatB[i] = fp8E4M3ToFloat(B[i]);
+    floatB[i] = fp8ToFloat(B[i]);
   const int lda = (transa == 'N' || transa == 'n') ? static_cast<int>(m)
                                                    : static_cast<int>(k);
   const int ldb = (transb == 'N' || transb == 'n') ? static_cast<int>(k)

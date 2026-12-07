@@ -67,13 +67,14 @@ struct DescKey {
   int transA; // backend transpose enum encoded as int
   int transB;
   int epilogue;        // backend epilogue enum encoded as int
-  int typeInputs;      // backend data-type enum of the inputs A and B
+  int typeA, typeB;     // backend data-type enums of the inputs
   int typeD;           // backend data-type enum of the output D
   int alphaVector = 0; // 1 when alpha is a device vector, one value per row
   bool operator==(const DescKey &other) const noexcept {
     return transA == other.transA && transB == other.transB &&
-           epilogue == other.epilogue && typeInputs == other.typeInputs &&
-           typeD == other.typeD && alphaVector == other.alphaVector;
+           epilogue == other.epilogue && typeA == other.typeA &&
+           typeB == other.typeB && typeD == other.typeD &&
+           alphaVector == other.alphaVector;
   }
 };
 
@@ -82,7 +83,8 @@ struct DescKeyHash {
     std::size_t hashVal = static_cast<std::size_t>(key.transA) * 97u +
                           static_cast<std::size_t>(key.transB) * 31u +
                           static_cast<std::size_t>(key.epilogue);
-    hashVal = hashVal * 31u + static_cast<std::size_t>(key.typeInputs);
+    hashVal = hashVal * 31u + static_cast<std::size_t>(key.typeA);
+    hashVal = hashVal * 31u + static_cast<std::size_t>(key.typeB);
     hashVal = hashVal * 31u + static_cast<std::size_t>(key.typeD);
     hashVal = hashVal * 31u + static_cast<std::size_t>(key.alphaVector);
     return hashVal ^ (hashVal >> 16);
@@ -134,16 +136,24 @@ struct GemmModeByEpilogue {
   void fill(GemmMode mode) { modes.fill(mode); }
 };
 
-struct BlasLtCapabilities {
-  GemmMode int8Int32 = GemmMode::Native;
-  GemmMode fp16Fp32 = GemmMode::Native;
-  GemmModeByEpilogue int8Int8;
-  GemmModeByEpilogue int8Int8VectorAlpha;
+struct Fp8Capabilities {
   GemmModeByEpilogue fp8Fp32;
   GemmModeByEpilogue fp8Fp16;
   GemmModeByEpilogue fp8Bf16;
   GemmModeByEpilogue fp8Fp8;
   GemmModeByEpilogue fp8E5m2;
+};
+
+// The inherited FP8 tables describe E4M3 A and B; the other pairs have their
+// own tables because the vendor library need not support all of them.
+struct BlasLtCapabilities : Fp8Capabilities {
+  GemmMode int8Int32 = GemmMode::Native;
+  GemmMode fp16Fp32 = GemmMode::Native;
+  GemmModeByEpilogue int8Int8;
+  GemmModeByEpilogue int8Int8VectorAlpha;
+  Fp8Capabilities fp8E4m3E5m2;
+  Fp8Capabilities fp8E5m2E4m3;
+  Fp8Capabilities fp8E5m2E5m2;
 };
 
 template <class Api> class BlasLtBase {
@@ -350,7 +360,7 @@ protected:
   // the configuration of a quantized batched multiply (dense matrices):
   // transposes, epilogue, m, n, k, the three strides, the batch count and the
   // types of A and B and of D
-  using QuantBatchKey = std::array<long long, 12>;
+  using QuantBatchKey = std::array<long long, 13>;
   struct QuantBatchedEntry {
     typename Api::Layout layoutA = nullptr, layoutB = nullptr,
                          layoutC = nullptr, layoutD = nullptr;
@@ -393,7 +403,9 @@ protected:
       Epilogue epilogue, decltype(Api::ComputeF32) computeType,
       decltype(Api::RealF32) scaleType, decltype(Api::RealF32) typeAB,
       decltype(Api::RealF32) typeD, decltype(Api::RealF32) biasType,
-      bool required = true) {
+      bool required = true,
+      std::optional<decltype(Api::RealF32)> inputTypeB = std::nullopt) {
+    const auto typeB = inputTypeB.value_or(typeAB);
     if (batchCount < 1)
       throw std::invalid_argument("sofieBLAS: batchCount must be positive.");
     const auto opA = charToTranspose(transa);
@@ -410,6 +422,7 @@ protected:
                       strideC,
                       (long long)batchCount,
                       (long long)typeAB,
+                      (long long)typeB,
                       (long long)typeD};
     auto entryIterator = quantBatchedStore.find(key);
     if (entryIterator != quantBatchedStore.end()) {
@@ -425,13 +438,14 @@ protected:
     const auto shapeB = layoutKeyB(transb, k, n);
     const std::pair<std::size_t, std::size_t> shapeC{m, n};
     auto &descEntry = getOrCreateDesc(opA, opB, apiEpilogue, computeType,
-                                      scaleType, biasType, typeAB, typeD);
+                                      scaleType, biasType, typeAB, typeD,
+                                      false, typeB);
     QuantBatchedEntry newEntry{};
     newEntry.descEntry = &descEntry;
     newEntry.layoutA =
         createBatchedLayout(shapeA, shapeA.first, strideA, batchCount, typeAB);
     newEntry.layoutB =
-        createBatchedLayout(shapeB, shapeB.first, strideB, batchCount, typeAB);
+        createBatchedLayout(shapeB, shapeB.first, strideB, batchCount, typeB);
     newEntry.layoutC =
         createBatchedLayout(shapeC, m, strideC, batchCount, cTypeFor(typeD));
     newEntry.layoutD =
@@ -523,9 +537,11 @@ protected:
       decltype(Api::RealF32) scaleType = Api::RealF32,
       decltype(Api::RealF32) biasType = Api::RealF32,
       decltype(Api::RealF32) typeAB = Api::RealF32,
-      decltype(Api::RealF32) typeD = Api::RealF32, bool alphaVector = false) {
+      decltype(Api::RealF32) typeD = Api::RealF32, bool alphaVector = false,
+      std::optional<decltype(Api::RealF32)> inputTypeB = std::nullopt) {
+    const auto typeB = inputTypeB.value_or(typeAB);
     DescKey key{(int)transA, (int)transB, (int)epilogue,
-                (int)typeAB, (int)typeD,  alphaVector ? 1 : 0};
+                (int)typeAB, (int)typeB, (int)typeD, alphaVector ? 1 : 0};
     auto entryIterator = descStore.find(key);
     if (entryIterator != descStore.end())
       return entryIterator->second;
@@ -550,7 +566,7 @@ protected:
     }
     // FP8: placeholder scale pointers, so the algorithm search sees a scaled
     // multiply; the real ones are set on every call
-    if (typeAB == Api::RealF8E4M3) {
+    if (isFp8(typeAB) || isFp8(typeB)) {
       const void *placeholderPtr = deviceWorkspace;
       SOFIEBLAS_CHECK_LT(Api::descSetAttribute(descriptor, Api::DescAScalePtr,
                                                &placeholderPtr,
@@ -592,14 +608,17 @@ protected:
                    decltype(Api::RealF32) typeAB = Api::RealF32,
                    decltype(Api::RealF32) typeD = Api::RealF32,
                    decltype(Api::RealF32) biasType = Api::RealF32,
-                   bool alphaVector = false, bool required = true) {
+                   bool alphaVector = false, bool required = true,
+                   std::optional<decltype(Api::RealF32)> inputTypeB =
+                       std::nullopt) {
+    const auto typeB = inputTypeB.value_or(typeAB);
     // ldA/ldB are 0 for dense operands
     if (ldA == shapeA.first)
       ldA = 0;
     if (ldB == shapeB.first)
       ldB = 0;
     AlgoKey key{{(int)transA, (int)transB, (int)epilogue, (int)typeAB,
-                 (int)typeD, alphaVector ? 1 : 0},
+                 (int)typeB, (int)typeD, alphaVector ? 1 : 0},
                 shapeA.first,
                 shapeA.second,
                 shapeB.first,
@@ -620,9 +639,9 @@ protected:
 
     auto &descEntry =
         getOrCreateDesc(transA, transB, epilogue, computeType, scaleType,
-                        biasType, typeAB, typeD, alphaVector);
+                        biasType, typeAB, typeD, alphaVector, typeB);
     auto layoutA = getOrCreateLayout(shapeA, ldA ? ldA : shapeA.first, typeAB);
-    auto layoutB = getOrCreateLayout(shapeB, ldB ? ldB : shapeB.first, typeAB);
+    auto layoutB = getOrCreateLayout(shapeB, ldB ? ldB : shapeB.first, typeB);
     auto layoutC = getOrCreateLayout(shapeC, shapeC.first, cTypeFor(typeD));
     auto layoutD = cTypeFor(typeD) == typeD
                        ? layoutC
@@ -675,10 +694,11 @@ protected:
                 decltype(Api::ComputeF32) computeType,
                 decltype(Api::RealF32) scaleType, decltype(Api::RealF32) typeAB,
                 decltype(Api::RealF32) typeD, decltype(Api::RealF32) biasType,
-                bool alphaVector, bool required) {
+                bool alphaVector, bool required,
+                std::optional<decltype(Api::RealF32)> inputTypeB = std::nullopt) {
     auto *entry = getOrComputeAlgo(
         transA, transB, epilogue, shapeA, shapeB, shapeC, ldA, ldB, computeType,
-        scaleType, typeAB, typeD, biasType, alphaVector, required);
+        scaleType, typeAB, typeD, biasType, alphaVector, required, inputTypeB);
     if (!entry)
       return {};
     if (biasPtr && usesBias(epilogue))

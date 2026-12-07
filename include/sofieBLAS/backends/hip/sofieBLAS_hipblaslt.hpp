@@ -55,6 +55,7 @@ struct HipblasLtApi {
   using Operation = hipblasOperation_t;
   using Epilogue = hipblasLtEpilogue_t;
   using Bf16 = __hip_bfloat16;
+  static constexpr bool Fp8E5M2PairSupported = true;
 #ifdef SOFIEBLAS_HIP_FP8_FNUZ
   // some architectures (e.g., gfx942) only supports the FNUZ fp8 formats in
   // device code, so a build for it takes FNUZ data from the caller; CMake

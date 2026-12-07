@@ -355,8 +355,9 @@ static void runCpuQuantizedTests() {
   checkQuantizationOption<Blas>(queue, "cpu::quantization option");
   Blas blas(queue, {.quantization = true});
   using Fp8 = typename Blas::Fp8E4M3Type;
+  using E5m2 = typename Blas::Fp8E5M2Type;
   using Bf16 = typename Blas::Bf16Type;
-  static_assert(sizeof(Fp8) == 1 && sizeof(Bf16) == 2);
+  static_assert(sizeof(Fp8) == 1 && sizeof(E5m2) == 1 && sizeof(Bf16) == 2);
 
   // ---- int8 output: float alpha, float bias, epilogue ----
   {
@@ -588,6 +589,51 @@ static void runCpuQuantizedTests() {
     }
   }
 
+  // ---- E5M2 conversions: all byte codes and independent rounding cases ----
+  {
+    bool pass = true;
+    for (int b = 0; b < 256; ++b) {
+      const float f = sofieblas::cpu::fp8E5M2ToFloat(E5m2{static_cast<uint8_t>(b)});
+      const unsigned magnitude = b & 0x7F;
+      if (magnitude > 0x7C) {
+        pass &= std::isnan(f) &&
+                (sofieblas::cpu::floatToFp8E5M2(f).bits & 0x7F) > 0x7C;
+      } else if (magnitude == 0x7C) {
+        pass &= std::isinf(f) && std::signbit(f) == bool(b & 0x80);
+      } else {
+        pass &= sofieblas::cpu::floatToFp8E5M2(f).bits == b;
+      }
+    }
+    struct Enc {
+      float x;
+      uint8_t bits;
+    };
+    for (Enc e : {Enc{0.f, 0x00}, Enc{-0.f, 0x80}, Enc{1.f, 0x3C},
+                  Enc{1.125f, 0x3C}, Enc{1.375f, 0x3E},
+                  Enc{-1.375f, 0xBE}, Enc{512.f, 0x60},
+                  Enc{std::ldexp(1.f, -16), 0x01},
+                  Enc{std::ldexp(1.f, -17), 0x00},
+                  Enc{std::ldexp(3.f, -17), 0x02},
+                  Enc{std::ldexp(7.f, -17), 0x04},
+                  Enc{57344.f, 0x7B}, Enc{1e6f, 0x7B},
+                  Enc{INFINITY, 0x7B}, Enc{-INFINITY, 0xFB}}) {
+      pass &= sofieblas::cpu::floatToFp8E5M2(e.x).bits == e.bits;
+      if (e.x == 0.f)
+        pass &= std::signbit(sofieblas::cpu::fp8E5M2ToFloat(E5m2{e.bits})) ==
+                std::signbit(e.x);
+    }
+    pass &= sofieblas::cpu::fp8E5M2ToFloat(E5m2{0x01}) == std::ldexp(1.f, -16) &&
+            sofieblas::cpu::fp8E5M2ToFloat(E5m2{0x04}) == std::ldexp(1.f, -14) &&
+            sofieblas::cpu::fp8E5M2ToFloat(E5m2{0x3D}) == 1.25f &&
+            sofieblas::cpu::fp8E5M2ToFloat(E5m2{0x7B}) == 57344.f;
+    if (pass)
+      std::cout << "  PASS  cpu::fp8 E5M2 conversions\n";
+    else {
+      std::cerr << "  FAIL [cpu::fp8 E5M2 conversions]\n";
+      ++gFailures;
+    }
+  }
+
   // ---- fp8 GEMMs ----
   {
     constexpr int M = 16, N = 8, K = 32, BATCH = 3;
@@ -649,6 +695,82 @@ static void runCpuQuantizedTests() {
     checkClose(actual.data(), expected.data(), M * N * BATCH,
                "cpu::matmulFp8Fp32StridedBatched A shared, relu bias", 1e-5f,
                1e-4f);
+  }
+
+  // ---- E5M2 and mixed FP8 inputs, with values outside E4M3's range ----
+  {
+    constexpr int M = 16, N = 8, K = 32, BATCH = 2;
+    const float alpha = 0.5f, scaleA = 0.03125f, scaleB = 0.125f, scaleD = 0.25f;
+    const float large[] = {512.f, -768.f, 1.25f, -1.75f, 0x1p-16f};
+    std::vector<float> a4(M * K * BATCH), a5(a4.size());
+    std::vector<float> b4(K * N * BATCH), b5(b4.size()), bias(M);
+    std::vector<Fp8> A4(a4.size()), B4(b4.size());
+    std::vector<E5m2> A5(a5.size()), B5(b5.size());
+    std::vector<Bf16> biasBf16(M);
+    for (std::size_t i = 0; i < a4.size(); ++i) {
+      a4[i] = static_cast<float>(int(i * 7 % 13) - 6) * 0.25f;
+      a5[i] = large[i % 5];
+      A4[i] = sofieblas::cpu::floatToFp8E4M3(a4[i]);
+      A5[i] = sofieblas::cpu::floatToFp8E5M2(a5[i]);
+    }
+    for (std::size_t i = 0; i < b4.size(); ++i) {
+      b4[i] = static_cast<float>(int(i * 3 % 11) - 5) * 0.5f;
+      b5[i] = large[(i * 3 + 1) % 5];
+      B4[i] = sofieblas::cpu::floatToFp8E4M3(b4[i]);
+      B5[i] = sofieblas::cpu::floatToFp8E5M2(b5[i]);
+    }
+    fillSeq(bias.data(), M, -2.f, 0.25f);
+    for (int i = 0; i < M; ++i)
+      biasBf16[i] = Bf16{bf16Bits(bias[i])};
+    auto checkInputs = [&](const auto &a, const auto &b, const auto &fa,
+                           const auto &fb, const std::string &pair) {
+      for (bool tA : {true, false})
+        for (Epilogue epi : {Epilogue::Default, Epilogue::Bias, Epilogue::ReluBias,
+                             Epilogue::GeluBias, Epilogue::Relu, Epilogue::Gelu}) {
+          const std::string name = "cpu::FP8 " + pair + (tA ? " TN" : " NN") +
+                                   " epilogue " + std::to_string(static_cast<int>(epi));
+          std::vector<float> expected(M * N), actual(M * N);
+          refEpilogue(expected.data(), fa.data(), fb.data(), bias.data(), M, N,
+                       K, alpha * scaleA * scaleB, 0.f, tA, false, epi);
+          blas.matmulFp8Fp32(tA ? 'T' : 'N', 'N', M, N, K, alpha, a.data(),
+                             &scaleA, b.data(), &scaleB, biasBf16.data(),
+                             actual.data(), epi);
+          checkClose(actual.data(), expected.data(), M * N, name, 1e-5f, 1e-4f);
+          std::vector<Fp8> actual8(M * N);
+          blas.matmulFp8Fp8(tA ? 'T' : 'N', 'N', M, N, K, alpha, a.data(),
+                            &scaleA, b.data(), &scaleB, biasBf16.data(),
+                            actual8.data(), &scaleD, epi);
+          for (int i = 0; i < M * N; ++i) {
+            actual[i] = refFp8ToFloat(actual8[i].bits);
+            expected[i] = std::max(-448.f, std::min(448.f, scaleD * expected[i]));
+          }
+          checkClose(actual.data(), expected.data(), M * N, name + " E4M3 output",
+                     1.f / 16.f, 0x1p-10f);
+        }
+      for (bool sharedA : {true, false}) {
+        const long long strideA = sharedA ? 0 : M * K;
+        const long long strideB = sharedA ? K * N : 0;
+        constexpr int strideC = M * N + 3;
+        std::vector<float> expected(strideC * BATCH, 99.f), actual(expected);
+        for (int batch = 0; batch < BATCH; ++batch) {
+          std::fill_n(expected.data() + batch * strideC, M * N, 0.f);
+          refEpilogue(expected.data() + batch * strideC,
+                       fa.data() + batch * strideA, fb.data() + batch * strideB,
+                       bias.data(), M, N, K, alpha * scaleA * scaleB, 0.f, true,
+                       false, Epilogue::ReluBias);
+        }
+        blas.matmulFp8Fp32StridedBatched(
+            'T', 'N', M, N, K, alpha, a.data(), &scaleA, strideA, b.data(),
+            &scaleB, strideB, biasBf16.data(), actual.data(), strideC, BATCH,
+            Epilogue::ReluBias);
+        checkClose(actual.data(), expected.data(), actual.size(),
+                   "cpu::FP8 batched " + pair + (sharedA ? " A shared" : " B shared"),
+                   1e-5f, 1e-4f);
+      }
+    };
+    checkInputs(A5, B5, a5, b5, "E5M2 x E5M2");
+    checkInputs(A5, B4, a5, b4, "E5M2 x E4M3");
+    checkInputs(A4, B5, a4, b5, "E4M3 x E5M2");
   }
 }
 

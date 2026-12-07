@@ -59,34 +59,38 @@ public:
                                        strideB, C, strideC, batchCount, params);
   }
 
-  template <typename TSafe, typename TFp8, typename TOut, typename TBias>
+  template <typename TSafe, typename TA, typename TB, typename TOut, typename TBias>
   void fp8(TSafe &&safeVendor, char transa, char transb, unsigned int m,
-           unsigned int n, unsigned int k, const TFp8 *A, long long strideA,
-           const TFp8 *B, long long strideB, TOut *C, long long strideC,
+           unsigned int n, unsigned int k, const TA *A, long long strideA,
+           const TB *B, long long strideB, TOut *C, long long strideC,
            int batchCount, EpilogueParams<TBias> const &params) {
     using Half = typename std::decay_t<TSafe>::Half;
-    if (safeVendor.fp16Fp32Available()) {
-      const std::size_t outputElementCount = std::size_t{m} * n;
-      const std::size_t countA =
-          spanOf(strideA, std::size_t{m} * k, batchCount);
-      const std::size_t countB =
-          spanOf(strideB, std::size_t{k} * n, batchCount);
-      const std::size_t bytesA = align(countA * sizeof(Half));
-      const std::size_t bytesB = align(countB * sizeof(Half));
-      auto *scratchBase = static_cast<std::byte *>(native.scratch(
-          bytesA + bytesB + outputElementCount * batchCount * sizeof(float)));
-      auto *halfA = reinterpret_cast<Half *>(scratchBase);
-      auto *halfB = reinterpret_cast<Half *>(scratchBase + bytesA);
-      auto *sumBuffer =
-          reinterpret_cast<float *>(scratchBase + bytesA + bytesB);
-      native.convert(A, halfA, countA);
-      native.convert(B, halfB, countB);
-      if (safeVendor.fp16Fp32(
-              transa, transb, m, n, k, static_cast<const Half *>(halfA),
-              strideA, static_cast<const Half *>(halfB), strideB, sumBuffer,
-              static_cast<long long>(outputElementCount), batchCount)) {
-        native.epilogue(sumBuffer, C, m, n, batchCount, strideC, params);
-        return;
+    // E5M2 can decode to half subnormals, which some vendor kernels flush.
+    if constexpr (std::is_same_v<TA, typename std::decay_t<TSafe>::Fp8E4M3> &&
+                  std::is_same_v<TB, typename std::decay_t<TSafe>::Fp8E4M3>) {
+      if (safeVendor.fp16Fp32Available()) {
+        const std::size_t outputElementCount = std::size_t{m} * n;
+        const std::size_t countA =
+            spanOf(strideA, std::size_t{m} * k, batchCount);
+        const std::size_t countB =
+            spanOf(strideB, std::size_t{k} * n, batchCount);
+        const std::size_t bytesA = align(countA * sizeof(Half));
+        const std::size_t bytesB = align(countB * sizeof(Half));
+        auto *scratchBase = static_cast<std::byte *>(native.scratch(
+            bytesA + bytesB + outputElementCount * batchCount * sizeof(float)));
+        auto *halfA = reinterpret_cast<Half *>(scratchBase);
+        auto *halfB = reinterpret_cast<Half *>(scratchBase + bytesA);
+        auto *sumBuffer =
+            reinterpret_cast<float *>(scratchBase + bytesA + bytesB);
+        native.convert(A, halfA, countA);
+        native.convert(B, halfB, countB);
+        if (safeVendor.fp16Fp32(
+                transa, transb, m, n, k, static_cast<const Half *>(halfA),
+                strideA, static_cast<const Half *>(halfB), strideB, sumBuffer,
+                static_cast<long long>(outputElementCount), batchCount)) {
+          native.epilogue(sumBuffer, C, m, n, batchCount, strideC, params);
+          return;
+        }
       }
     }
     native.template gemm<float>(transa, transb, m, n, k, A, strideA, B, strideB,

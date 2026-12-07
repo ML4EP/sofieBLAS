@@ -58,6 +58,8 @@ struct CublasLtApi {
   using Fp8E4M3 = __nv_fp8_e4m3;
   using Fp8E5M2 = __nv_fp8_e5m2;
   static constexpr bool Fp8Fnuz = false;
+  // cuBLASLt requires at least one E4M3 operand for FP8 GEMMs.
+  static constexpr bool Fp8E5M2PairSupported = false;
 
   static constexpr auto OpN = CUBLAS_OP_N;
   static constexpr auto OpT = CUBLAS_OP_T;

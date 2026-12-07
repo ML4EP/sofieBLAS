@@ -52,6 +52,7 @@ public:
 
   // the same types under the names shared with the CPU backend
   using Fp8E4M3Type = typename Api::Fp8E4M3;
+  using Fp8E5M2Type = typename Api::Fp8E5M2;
   using Bf16Type = typename Api::Bf16;
   using Fp16Type = __half;
 
@@ -776,9 +777,9 @@ public:
   }
 
 
-  // fp8 GEMMs: A and B in FP8 E4M3, each with its own scale (a device pointer
-  // to one float), summed and scaled in float, with beta 0. The bias, for the
-  // epilogues that add one, is BF16. The output is float, half, bf16, or FP8
+  // fp8 GEMMs: A and B in FP8 E4M3 or E5M2, each with its own scale (a device
+  // pointer to one float), summed and scaled in float, with beta 0. The bias
+  // for the epilogues that add one is BF16. The output is float, half, bf16, or FP8
   // (E4M3 or E5M2) with a scale of its own.
   template <typename TA, typename TSA, typename TB, typename TSB,
             typename TBias, typename TC>
@@ -794,10 +795,13 @@ public:
                   alpaka::getPtrNative(C), epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<Base::template isFp8Input<TA> &&
+                                        Base::template isFp8Input<TB>>>
   inline void matmulFp8Fp32(char transa, char transb, unsigned int m,
                             unsigned int n, unsigned int k, float alpha,
-                            const Fp8E4M3 *A, const float *scaleA,
-                            const Fp8E4M3 *B, const float *scaleB,
+                            const TA *A, const float *scaleA,
+                            const TB *B, const float *scaleB,
                             const Bf16 *bias, float *C,
                             Epilogue epilogue = Epilogue::Default) {
     requireQuantization();
@@ -819,10 +823,13 @@ public:
                   alpaka::getPtrNative(C), epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<Base::template isFp8Input<TA> &&
+                                        Base::template isFp8Input<TB>>>
   inline void matmulFp8Fp16(char transa, char transb, unsigned int m,
                             unsigned int n, unsigned int k, float alpha,
-                            const Fp8E4M3 *A, const float *scaleA,
-                            const Fp8E4M3 *B, const float *scaleB,
+                            const TA *A, const float *scaleA,
+                            const TB *B, const float *scaleB,
                             const Bf16 *bias, __half *C,
                             Epilogue epilogue = Epilogue::Default) {
     requireQuantization();
@@ -844,10 +851,13 @@ public:
                   alpaka::getPtrNative(C), epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<Base::template isFp8Input<TA> &&
+                                        Base::template isFp8Input<TB>>>
   inline void matmulFp8Bf16(char transa, char transb, unsigned int m,
                             unsigned int n, unsigned int k, float alpha,
-                            const Fp8E4M3 *A, const float *scaleA,
-                            const Fp8E4M3 *B, const float *scaleB,
+                            const TA *A, const float *scaleA,
+                            const TB *B, const float *scaleB,
                             const Bf16 *bias, Bf16 *C,
                             Epilogue epilogue = Epilogue::Default) {
     requireQuantization();
@@ -870,10 +880,13 @@ public:
                  epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<Base::template isFp8Input<TA> &&
+                                        Base::template isFp8Input<TB>>>
   inline void matmulFp8Fp8(char transa, char transb, unsigned int m,
                            unsigned int n, unsigned int k, float alpha,
-                           const Fp8E4M3 *A, const float *scaleA,
-                           const Fp8E4M3 *B, const float *scaleB,
+                           const TA *A, const float *scaleA,
+                           const TB *B, const float *scaleB,
                            const Bf16 *bias, Fp8E4M3 *C, const float *scaleD,
                            Epilogue epilogue = Epilogue::Default) {
     requireQuantization();
@@ -896,10 +909,13 @@ public:
                   epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<Base::template isFp8Input<TA> &&
+                                        Base::template isFp8Input<TB>>>
   inline void matmulFp8E5m2(char transa, char transb, unsigned int m,
                             unsigned int n, unsigned int k, float alpha,
-                            const Fp8E4M3 *A, const float *scaleA,
-                            const Fp8E4M3 *B, const float *scaleB,
+                            const TA *A, const float *scaleA,
+                            const TB *B, const float *scaleB,
                             const Bf16 *bias, Fp8E5M2 *C, const float *scaleD,
                             Epilogue epilogue = Epilogue::Default) {
     requireQuantization();
@@ -928,10 +944,13 @@ public:
         alpaka::getPtrNative(C), strideC, batchCount, epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<Base::template isFp8Input<TA> &&
+                                        Base::template isFp8Input<TB>>>
   inline void matmulFp8Fp32StridedBatched(
       char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
-      float alpha, const Fp8E4M3 *A, const float *scaleA, long long strideA,
-      const Fp8E4M3 *B, const float *scaleB, long long strideB,
+      float alpha, const TA *A, const float *scaleA, long long strideA,
+      const TB *B, const float *scaleB, long long strideB,
       const Bf16 *bias, float *C, long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
     requireQuantization();

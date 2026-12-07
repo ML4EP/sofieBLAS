@@ -16,10 +16,13 @@
 #include <stdexcept>
 
 // The element types of the fp8 and fp16 GEMMs on the CPU: the raw bits of an
-// OCP FP8 E4M3 number, of a bfloat16 number and of an IEEE binary16 number,
-// with the size and layout of the GPU types, so a buffer can be passed to
-// either backend.
+// OCP FP8 E4M3 or E5M2 number, of a bfloat16 number and of an IEEE binary16
+// number, with the size and layout of the GPU types, so a buffer can be passed
+// to either backend.
 struct SofieFp8E4M3 {
+  uint8_t bits;
+};
+struct SofieFp8E5M2 {
   uint8_t bits;
 };
 struct SofieBf16 {
@@ -85,6 +88,47 @@ inline SofieFp8E4M3 floatToFp8E4M3(float value) {
   return SofieFp8E4M3{
       static_cast<uint8_t>(signBit | ((exponent + 7) << 3) | (quantized - 8u))};
 }
+
+inline float fp8E5M2ToFloat(SofieFp8E5M2 encoded) {
+  const unsigned signBit = encoded.bits >> 7,
+                 exponentBits = (encoded.bits >> 2) & 0x1Fu,
+                 mantissaBits = encoded.bits & 0x3u;
+  float value;
+  if (exponentBits == 0x1Fu)
+    value = mantissaBits ? std::numeric_limits<float>::quiet_NaN()
+                         : std::numeric_limits<float>::infinity();
+  else if (exponentBits == 0)
+    value = std::ldexp(static_cast<float>(mantissaBits), -16);
+  else
+    value = std::ldexp(static_cast<float>(4u + mantissaBits),
+                       static_cast<int>(exponentBits) - 17);
+  return signBit ? -value : value;
+}
+
+// round to nearest even, saturated to +-57344, NaN kept
+inline SofieFp8E5M2 floatToFp8E5M2(float value) {
+  const uint8_t signBit = std::signbit(value) ? 0x80u : 0u;
+  if (std::isnan(value))
+    return SofieFp8E5M2{static_cast<uint8_t>(signBit | 0x7Fu)};
+  const float magnitude = std::min(std::fabs(value), 57344.f);
+  if (magnitude < 0.00006103515625f) { // below 2^-14: steps of 2^-16
+    const auto quantized =
+        static_cast<uint8_t>(std::nearbyint(std::ldexp(magnitude, 16)));
+    return SofieFp8E5M2{static_cast<uint8_t>(signBit | quantized)};
+  }
+  int exponent = std::ilogb(magnitude);
+  auto quantized = static_cast<unsigned>(
+      std::nearbyint(std::ldexp(magnitude, 2 - exponent)));
+  if (quantized == 8u) {
+    quantized = 4u;
+    ++exponent;
+  }
+  return SofieFp8E5M2{
+      static_cast<uint8_t>(signBit | ((exponent + 15) << 2) | (quantized - 4u))};
+}
+
+inline float fp8ToFloat(SofieFp8E4M3 encoded) { return fp8E4M3ToFloat(encoded); }
+inline float fp8ToFloat(SofieFp8E5M2 encoded) { return fp8E5M2ToFloat(encoded); }
 
 inline float bf16ToFloat(SofieBf16 encoded) {
   const uint32_t bits = static_cast<uint32_t>(encoded.bits) << 16;

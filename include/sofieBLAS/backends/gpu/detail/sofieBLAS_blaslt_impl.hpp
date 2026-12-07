@@ -90,10 +90,12 @@ protected:
       decltype(Api::RealF32) scaleType, decltype(Api::RealF32) typeAB,
       decltype(Api::RealF32) typeD, decltype(Api::RealF32) biasType,
       const float *scaleA, const float *scaleB, const float *scaleD,
-      bool alphaVector = false, bool required = true) {
+      bool alphaVector = false, bool required = true,
+      std::optional<decltype(Api::RealF32)> inputTypeB = std::nullopt) {
     const auto setup = prepareMatmul(
         transA, transB, epilogue, biasPtr, shapeA, shapeB, shapeC, ldA, ldB,
-        computeType, scaleType, typeAB, typeD, biasType, alphaVector, required);
+        computeType, scaleType, typeAB, typeD, biasType, alphaVector, required,
+        inputTypeB);
     if (!setup.algo)
       return false;
     patchScales(*setup.descEntry, scaleA, scaleB, scaleD);
@@ -105,16 +107,45 @@ protected:
                                          : GemmMode::Native;
   }
 
-  const GemmModeByEpilogue &fp8Modes(decltype(Api::RealF32) typeD) const {
+  template <typename T> static constexpr bool isFp8Input =
+      std::is_same_v<T, typename Api::Fp8E4M3> ||
+      std::is_same_v<T, typename Api::Fp8E5M2>;
+
+  template <typename T> static constexpr auto fp8InputType() {
+    static_assert(isFp8Input<T>);
+    return std::is_same_v<T, typename Api::Fp8E4M3> ? Api::RealF8E4M3
+                                                 : Api::RealF8E5M2;
+  }
+
+  template <typename TA, typename TB> static constexpr bool fp8PairSupported =
+      Api::Fp8E5M2PairSupported ||
+      std::is_same_v<TA, typename Api::Fp8E4M3> ||
+      std::is_same_v<TB, typename Api::Fp8E4M3>;
+
+  template <typename TA, typename TB> Fp8Capabilities &fp8Capabilities() {
+    if constexpr (std::is_same_v<TA, typename Api::Fp8E4M3> &&
+                  std::is_same_v<TB, typename Api::Fp8E4M3>)
+      return detectedCapabilities;
+    else if constexpr (std::is_same_v<TA, typename Api::Fp8E4M3>)
+      return detectedCapabilities.fp8E4m3E5m2;
+    else if constexpr (std::is_same_v<TB, typename Api::Fp8E4M3>)
+      return detectedCapabilities.fp8E5m2E4m3;
+    else
+      return detectedCapabilities.fp8E5m2E5m2;
+  }
+
+  template <typename TA, typename TB>
+  const GemmModeByEpilogue &fp8Modes(decltype(Api::RealF32) typeD) {
+    const auto &caps = fp8Capabilities<TA, TB>();
     if (typeD == Api::RealF16)
-      return detectedCapabilities.fp8Fp16;
+      return caps.fp8Fp16;
     if (typeD == Api::RealBF16)
-      return detectedCapabilities.fp8Bf16;
+      return caps.fp8Bf16;
     if (typeD == Api::RealF8E4M3)
-      return detectedCapabilities.fp8Fp8;
+      return caps.fp8Fp8;
     if (typeD == Api::RealF8E5M2)
-      return detectedCapabilities.fp8E5m2;
-    return detectedCapabilities.fp8Fp32;
+      return caps.fp8E5m2;
+    return caps.fp8Fp32;
   }
 
   template <typename TIn, typename TSum>
@@ -152,6 +183,7 @@ protected:
 
   struct SafeVendor {
     using Half = __half;
+    using Fp8E4M3 = typename Api::Fp8E4M3;
     BlasLtImpl &blasLt;
 
     bool int8Int32Available() const {
@@ -180,12 +212,12 @@ protected:
 
   SafeVendor safeVendor() { return SafeVendor{*this}; }
 
-  // the shared body of the fp8 GEMMs: E4M3 inputs, float sum and scale,
+  // the shared body of the fp8 GEMMs: E4M3 or E5M2 inputs, float sum and scale,
   // beta 0, BF16 bias, an output of type typeD (scaleD only for an FP8 one)
-  template <typename TOut>
+  template <typename TA, typename TB, typename TOut>
   void executeFp8(char transa, char transb, unsigned int m, unsigned int n,
-                  unsigned int k, float alpha, const typename Api::Fp8E4M3 *A,
-                  const float *scaleA, const typename Api::Fp8E4M3 *B,
+                  unsigned int k, float alpha, const TA *A,
+                  const float *scaleA, const TB *B,
                   const float *scaleB, const typename Api::Bf16 *bias, TOut *C,
                   decltype(Api::RealF32) typeD, const float *scaleD,
                   Epilogue epilogue) {
@@ -193,11 +225,11 @@ protected:
     const auto apiEpilogue = toApiEpilogue(epilogue);
     const auto shapeA = layoutKeyA(transa, m, k);
     const auto shapeB = layoutKeyB(transb, k, n);
-    if (fp8Modes(typeD)[epilogue] == GemmMode::Vendor) {
+    if (fp8Modes<TA, TB>(typeD)[epilogue] == GemmMode::Vendor) {
       const auto setup =
           prepareMatmul(opA, opB, apiEpilogue, bias, shapeA, shapeB, {m, n}, 0,
-                        0, Api::ComputeF32, Api::RealF32, Api::RealF8E4M3,
-                        typeD, Api::RealBF16, false, false);
+                        0, Api::ComputeF32, Api::RealF32, fp8InputType<TA>(),
+                        typeD, Api::RealBF16, false, false, fp8InputType<TB>());
       if (setup.algo) {
         const float beta = 0.f;
         patchScales(*setup.descEntry, scaleA, scaleB, scaleD);
@@ -211,19 +243,21 @@ protected:
                                           scaleB, scaleD, bias));
   }
 
+  template <typename TA, typename TB>
   void executeFp8Batched(char transa, char transb, unsigned int m,
                          unsigned int n, unsigned int k, float alpha,
-                         const typename Api::Fp8E4M3 *A, const float *scaleA,
-                         long long strideA, const typename Api::Fp8E4M3 *B,
+                         const TA *A, const float *scaleA,
+                         long long strideA, const TB *B,
                          const float *scaleB, long long strideB,
                          const typename Api::Bf16 *bias, float *C,
                          long long strideC, int batchCount, Epilogue epilogue) {
     if (auto *batched =
-            detectedCapabilities.fp8Fp32[epilogue] == GemmMode::Vendor
+            fp8Modes<TA, TB>(Api::RealF32)[epilogue] == GemmMode::Vendor
                 ? getOrComputeQuantBatched(
                       transa, transb, m, n, k, strideA, strideB, strideC,
                       batchCount, epilogue, Api::ComputeF32, Api::RealF32,
-                      Api::RealF8E4M3, Api::RealF32, Api::RealBF16, false)
+                      fp8InputType<TA>(), Api::RealF32, Api::RealBF16, false,
+                      fp8InputType<TB>())
                 : nullptr) {
       const float beta = 0.f;
       executeQuantBatched(*batched, &alpha, A, B, &beta, bias, C, epilogue,
@@ -373,11 +407,22 @@ protected:
       detectedCapabilities.fp16Fp32 = GemmMode::Vendor;
       for (auto *table :
            {&detectedCapabilities.int8Int8,
-            &detectedCapabilities.int8Int8VectorAlpha,
-            &detectedCapabilities.fp8Fp32, &detectedCapabilities.fp8Fp16,
-            &detectedCapabilities.fp8Bf16, &detectedCapabilities.fp8Fp8,
-            &detectedCapabilities.fp8E5m2})
+            &detectedCapabilities.int8Int8VectorAlpha})
         table->fill(GemmMode::Vendor);
+      for (auto *caps : std::array<Fp8Capabilities *, 4>{
+               &detectedCapabilities, &detectedCapabilities.fp8E4m3E5m2,
+               &detectedCapabilities.fp8E5m2E4m3,
+               &detectedCapabilities.fp8E5m2E5m2})
+        for (auto *table : {&caps->fp8Fp32, &caps->fp8Fp16, &caps->fp8Bf16,
+                            &caps->fp8Fp8, &caps->fp8E5m2})
+          table->fill(GemmMode::Vendor);
+      if constexpr (!Api::Fp8E5M2PairSupported)
+        for (auto *table : {&detectedCapabilities.fp8E5m2E5m2.fp8Fp32,
+                            &detectedCapabilities.fp8E5m2E5m2.fp8Fp16,
+                            &detectedCapabilities.fp8E5m2E5m2.fp8Bf16,
+                            &detectedCapabilities.fp8E5m2E5m2.fp8Fp8,
+                            &detectedCapabilities.fp8E5m2E5m2.fp8E5m2})
+          table->fill(GemmMode::Native);
       if constexpr (!(requires { Api::PtrModeAlphaDeviceVectorBetaHost; }))
         detectedCapabilities.int8Int8VectorAlpha.fill(
             GemmMode::Vendor_withExtendedEpilogue);
@@ -543,67 +588,80 @@ protected:
       }
     }
 
-    using Fp8 = typename Api::Fp8E4M3;
-    using Bf16 = typename Api::Bf16;
-    std::vector<Fp8> inputAFp8(inputA.size()), inputBFp8(inputB.size());
-    for (std::size_t i = 0; i < inputA.size(); ++i)
-      inputAFp8[i] = static_cast<Fp8>(static_cast<float>(inputA[i]));
-    for (std::size_t i = 0; i < inputB.size(); ++i)
-      inputBFp8[i] = static_cast<Fp8>(static_cast<float>(inputB[i]));
-    std::vector<Bf16> biasBf16(m);
-    for (std::size_t i = 0; i < m; ++i)
-      biasBf16[i] = static_cast<Bf16>(bias[i]);
-    const std::vector<float> scales{0.5f, 2.f};
-    auto deviceAFp8 = upload(inputAFp8);
-    auto deviceBFp8 = upload(inputBFp8);
-    auto deviceBiasBf16 = upload(biasBf16);
-    auto deviceScales = upload(scales);
-    const float *scaleA = alpaka::getPtrNative(deviceScales);
-    const float *scaleB = scaleA + 1;
-    for (auto *table :
-         {&detectedCapabilities.fp8Fp32, &detectedCapabilities.fp8Fp16,
-          &detectedCapabilities.fp8Bf16, &detectedCapabilities.fp8Fp8,
-          &detectedCapabilities.fp8E5m2})
-      table->fill(extendedEpilogueMode(detectedCapabilities.fp16Fp32));
-    for (Epilogue epilogue : epilogues) {
-      reset(deviceCFloat, poisonF);
-      const float alpha = 0.25f, beta = 0.f;
-      if (!executeMatmulWithScale(
-              Api::OpT, Api::OpN, toApiEpilogue(epilogue), &alpha,
-              alpaka::getPtrNative(deviceAFp8),
-              alpaka::getPtrNative(deviceBFp8), &beta,
-              alpaka::getPtrNative(deviceCFloat),
-              alpaka::getPtrNative(deviceCFloat),
-              alpaka::getPtrNative(deviceBiasBf16), shapeA, shapeB, shapeC, 0,
-              0, Api::ComputeF32, Api::RealF32, Api::RealF8E4M3, Api::RealF32,
-              Api::RealBF16, scaleA, scaleB, nullptr, false, false))
-        continue;
-      download(deviceCFloat, actualF);
-      bool matchesReference = true;
-      for (std::size_t element = 0; element < m * n && matchesReference;
-           ++element) {
-        const float expected =
-            applyEpilogue(alpha * scales[0] * scales[1] *
-                              static_cast<float>(hostReferenceProduct[element]),
-                          bias[element % m], epilogue);
-        matchesReference = std::abs(actualF[element] - expected) <=
-                           1e-3f * (1.f + std::abs(expected));
+    auto detectFp8 = [&]<typename TA, typename TB>() {
+      using Bf16 = typename Api::Bf16;
+      auto &caps = fp8Capabilities<TA, TB>();
+      std::vector<TA> inputAFp8(inputA.size());
+      std::vector<TB> inputBFp8(inputB.size());
+      for (std::size_t i = 0; i < inputA.size(); ++i)
+        inputAFp8[i] = static_cast<TA>(static_cast<float>(inputA[i]));
+      for (std::size_t i = 0; i < inputB.size(); ++i)
+        inputBFp8[i] = static_cast<TB>(static_cast<float>(inputB[i]));
+      std::vector<Bf16> biasBf16(m);
+      for (std::size_t i = 0; i < m; ++i)
+        biasBf16[i] = static_cast<Bf16>(bias[i]);
+      const std::vector<float> scales{0.5f, 2.f};
+      auto deviceAFp8 = upload(inputAFp8);
+      auto deviceBFp8 = upload(inputBFp8);
+      auto deviceBiasBf16 = upload(biasBf16);
+      auto deviceScales = upload(scales);
+      const float *scaleA = alpaka::getPtrNative(deviceScales);
+      const float *scaleB = scaleA + 1;
+      for (auto *table : {&caps.fp8Fp32, &caps.fp8Fp16, &caps.fp8Bf16,
+                          &caps.fp8Fp8, &caps.fp8E5m2})
+        table->fill(std::is_same_v<TA, typename Api::Fp8E4M3> &&
+                            std::is_same_v<TB, typename Api::Fp8E4M3>
+                        ? extendedEpilogueMode(detectedCapabilities.fp16Fp32)
+                        : GemmMode::Native);
+      if constexpr (!fp8PairSupported<TA, TB>)
+        return;
+      for (Epilogue epilogue : epilogues) {
+        reset(deviceCFloat, poisonF);
+        const float alpha = 0.25f, beta = 0.f;
+        if (!executeMatmulWithScale(
+                Api::OpT, Api::OpN, toApiEpilogue(epilogue), &alpha,
+                alpaka::getPtrNative(deviceAFp8),
+                alpaka::getPtrNative(deviceBFp8), &beta,
+                alpaka::getPtrNative(deviceCFloat),
+                alpaka::getPtrNative(deviceCFloat),
+                alpaka::getPtrNative(deviceBiasBf16), shapeA, shapeB, shapeC, 0,
+                0, Api::ComputeF32, Api::RealF32, fp8InputType<TA>(),
+                Api::RealF32, Api::RealBF16, scaleA, scaleB, nullptr, false,
+                false, fp8InputType<TB>()))
+          continue;
+        download(deviceCFloat, actualF);
+        bool matchesReference = true;
+        for (std::size_t element = 0; element < m * n && matchesReference;
+             ++element) {
+          const float expected =
+              applyEpilogue(alpha * scales[0] * scales[1] *
+                                static_cast<float>(hostReferenceProduct[element]),
+                            bias[element % m], epilogue);
+          matchesReference = std::abs(actualF[element] - expected) <=
+                             1e-3f * (1.f + std::abs(expected));
+        }
+        if (!matchesReference)
+          continue;
+        caps.fp8Fp32[epilogue] = GemmMode::Vendor;
+        const auto apiEpilogue = toApiEpilogue(epilogue);
+        for (auto [typeD, table] :
+             {std::pair{Api::RealF16, &caps.fp8Fp16},
+              std::pair{Api::RealBF16, &caps.fp8Bf16},
+              std::pair{Api::RealF8E4M3, &caps.fp8Fp8},
+              std::pair{Api::RealF8E5M2, &caps.fp8E5m2}})
+          if (getOrComputeAlgo(Api::OpT, Api::OpN, apiEpilogue, shapeA, shapeB,
+                               shapeC, 0, 0, Api::ComputeF32, Api::RealF32,
+                               fp8InputType<TA>(), typeD, Api::RealBF16, false,
+                               false, fp8InputType<TB>()))
+            (*table)[epilogue] = GemmMode::Vendor;
       }
-      if (!matchesReference)
-        continue;
-      detectedCapabilities.fp8Fp32[epilogue] = GemmMode::Vendor;
-      const auto apiEpilogue = toApiEpilogue(epilogue);
-      for (auto [typeD, table] :
-           {std::pair{Api::RealF16, &detectedCapabilities.fp8Fp16},
-            std::pair{Api::RealBF16, &detectedCapabilities.fp8Bf16},
-            std::pair{Api::RealF8E4M3, &detectedCapabilities.fp8Fp8},
-            std::pair{Api::RealF8E5M2, &detectedCapabilities.fp8E5m2}})
-        if (getOrComputeAlgo(Api::OpT, Api::OpN, apiEpilogue, shapeA, shapeB,
-                             shapeC, 0, 0, Api::ComputeF32, Api::RealF32,
-                             Api::RealF8E4M3, typeD, Api::RealBF16, false,
-                             false))
-          (*table)[epilogue] = GemmMode::Vendor;
-    }
+    };
+    using E4M3 = typename Api::Fp8E4M3;
+    using E5M2 = typename Api::Fp8E5M2;
+    detectFp8.template operator()<E4M3, E4M3>();
+    detectFp8.template operator()<E4M3, E5M2>();
+    detectFp8.template operator()<E5M2, E4M3>();
+    detectFp8.template operator()<E5M2, E5M2>();
     algoCache.clear();
     lruOrder.clear();
   }

@@ -28,8 +28,10 @@ public:
   // GEMMs
   using Bf16 = SofieBf16;
   using Fp8E4M3 = SofieFp8E4M3;
+  using Fp8E5M2 = SofieFp8E5M2;
   using Fp16 = SofieFp16;
   using Fp8E4M3Type = SofieFp8E4M3;
+  using Fp8E5M2Type = SofieFp8E5M2;
   using Bf16Type = SofieBf16;
   using Fp16Type = SofieFp16;
 
@@ -416,8 +418,8 @@ public:
           C + batchIdx * strideD);
   }
 
-  // fp8 GEMMs, as on the GPU backends: A and B in FP8 E4M3, each with its own
-  // scale (a host pointer to one float), summed in float:
+  // fp8 GEMMs, as on the GPU backends: A and B in FP8 E4M3 or E5M2, each with
+  // its own scale (a host pointer to one float), summed in float:
   // C = epilogue(alpha * scaleA * scaleB * op(A) * op(B) + bias), with a BF16
   // bias of one value per row of C. matmulFp8Fp32 writes a float C;
   // matmulFp8Fp8 multiplies by scaleD and writes E4M3 (round to nearest even,
@@ -437,10 +439,14 @@ public:
                   alpaka::getPtrNative(C), epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<
+                (std::is_same_v<TA, Fp8E4M3> || std::is_same_v<TA, Fp8E5M2>) &&
+                (std::is_same_v<TB, Fp8E4M3> || std::is_same_v<TB, Fp8E5M2>)>>
   inline void matmulFp8Fp32(char transa, char transb, unsigned int m,
                             unsigned int n, unsigned int k, float alpha,
-                            const Fp8E4M3 *A, const float *scaleA,
-                            const Fp8E4M3 *B, const float *scaleB,
+                            const TA *A, const float *scaleA,
+                            const TB *B, const float *scaleB,
                             const Bf16 *bias, float *C,
                             Epilogue epilogue = Epilogue::Default) {
     requireQuantization();
@@ -464,10 +470,14 @@ public:
                  epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<
+                (std::is_same_v<TA, Fp8E4M3> || std::is_same_v<TA, Fp8E5M2>) &&
+                (std::is_same_v<TB, Fp8E4M3> || std::is_same_v<TB, Fp8E5M2>)>>
   inline void matmulFp8Fp8(char transa, char transb, unsigned int m,
                            unsigned int n, unsigned int k, float alpha,
-                           const Fp8E4M3 *A, const float *scaleA,
-                           const Fp8E4M3 *B, const float *scaleB,
+                           const TA *A, const float *scaleA,
+                           const TB *B, const float *scaleB,
                            const Bf16 *bias, Fp8E4M3 *C, const float *scaleD,
                            Epilogue epilogue = Epilogue::Default) {
     requireQuantization();
@@ -731,10 +741,14 @@ public:
         alpaka::getPtrNative(C), strideC, batchCount, epilogue);
   }
 
+  template <typename TA, typename TB,
+            typename = std::enable_if_t<
+                (std::is_same_v<TA, Fp8E4M3> || std::is_same_v<TA, Fp8E5M2>) &&
+                (std::is_same_v<TB, Fp8E4M3> || std::is_same_v<TB, Fp8E5M2>)>>
   inline void matmulFp8Fp32StridedBatched(
       char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
-      float alpha, const Fp8E4M3 *A, const float *scaleA, long long strideA,
-      const Fp8E4M3 *B, const float *scaleB, long long strideB,
+      float alpha, const TA *A, const float *scaleA, long long strideA,
+      const TB *B, const float *scaleB, long long strideB,
       const Bf16 *bias, float *C, long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
     requireQuantization();
