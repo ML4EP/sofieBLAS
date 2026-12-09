@@ -12,6 +12,7 @@ template <class Api> class BlasLt : private BlasLtImpl<Api> {
   using Base::charToTranspose;
   using Base::createBatchedLayout;
   using Base::deviceWorkspace;
+  using Base::executeBf16;
   using Base::executeFp8;
   using Base::executeFp8Batched;
   using Base::executeFp16;
@@ -43,7 +44,7 @@ public:
   using Base::capabilities;
   using Base::quantizationEnabled;
 
-  // the bf16 and fp8 element types of this backend, for the fp8 GEMMs
+  // the bf16 and fp8 element types of this backend, for the fp8 and bf16 GEMMs
   using Bf16 = typename Api::Bf16;
   using Fp8E4M3 = typename Api::Fp8E4M3;
   using Fp8E5M2 = typename Api::Fp8E5M2;
@@ -775,6 +776,194 @@ public:
                 bias, C, D, strideC, batchCount, epilogue);
   }
 
+
+  // bf16 GEMMs: the fp16 ones above with A and B in bfloat16 (Bf16), with the
+  // same separate read-only C and strided-batched overloads and the same
+  // fallback. matmulBf16Bf16 writes a bf16 C with a bf16 bias, rounded to bf16
+  // only at the end; matmulBf16Fp32 a float C with a float bias.
+  template <typename TA, typename TB, typename TBias, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmulBf16Bf16(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             TA const &A, TB const &B, float beta, TBias &bias,
+                             TC &C, Epilogue epilogue = Epilogue::Default) {
+    matmulBf16Bf16(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+                   alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+                   alpaka::getPtrNative(C), epilogue);
+  }
+
+  inline void matmulBf16Bf16(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             const Bf16 *A, const Bf16 *B, float beta,
+                             const Bf16 *bias, Bf16 *C,
+                             Epilogue epilogue = Epilogue::Default) {
+    executeBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
+                static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulBf16Bf16(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             TA const &A, TB const &B, float beta, TBias &bias,
+                             TC const &C, TD &D,
+                             Epilogue epilogue = Epilogue::Default) {
+    matmulBf16Bf16(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+                   alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+                   alpaka::getPtrNative(C), alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void matmulBf16Bf16(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             const Bf16 *A, const Bf16 *B, float beta,
+                             const Bf16 *bias, const Bf16 *C, Bf16 *D,
+                             Epilogue epilogue = Epilogue::Default) {
+    executeBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, D, 0,
+                1, epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmulBf16Fp32(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             TA const &A, TB const &B, float beta, TBias &bias,
+                             TC &C, Epilogue epilogue = Epilogue::Default) {
+    matmulBf16Fp32(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+                   alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+                   alpaka::getPtrNative(C), epilogue);
+  }
+
+  inline void matmulBf16Fp32(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             const Bf16 *A, const Bf16 *B, float beta,
+                             const float *bias, float *C,
+                             Epilogue epilogue = Epilogue::Default) {
+    executeBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
+                static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulBf16Fp32(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             TA const &A, TB const &B, float beta, TBias &bias,
+                             TC const &C, TD &D,
+                             Epilogue epilogue = Epilogue::Default) {
+    matmulBf16Fp32(transa, transb, m, n, k, alpha, alpaka::getPtrNative(A),
+                   alpaka::getPtrNative(B), beta, alpaka::getPtrNative(bias),
+                   alpaka::getPtrNative(C), alpaka::getPtrNative(D), epilogue);
+  }
+
+  inline void matmulBf16Fp32(char transa, char transb, unsigned int m,
+                             unsigned int n, unsigned int k, float alpha,
+                             const Bf16 *A, const Bf16 *B, float beta,
+                             const float *bias, const float *C, float *D,
+                             Epilogue epilogue = Epilogue::Default) {
+    executeBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, D, 0,
+                1, epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmulBf16Bf16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC &C, long long strideC,
+      int batchCount, Epilogue epilogue = Epilogue::Default) {
+    matmulBf16Bf16StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), strideC, batchCount, epilogue);
+  }
+
+  inline void matmulBf16Bf16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const Bf16 *A, long long strideA, const Bf16 *B,
+      long long strideB, float beta, const Bf16 *bias, Bf16 *C,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    executeBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, static_cast<decltype(C)>(nullptr), C, strideC, batchCount,
+                epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulBf16Bf16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC const &C, TD &D,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    matmulBf16Bf16StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), alpaka::getPtrNative(D), strideC, batchCount,
+        epilogue);
+  }
+
+  inline void matmulBf16Bf16StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const Bf16 *A, long long strideA, const Bf16 *B,
+      long long strideB, float beta, const Bf16 *bias, const Bf16 *C, Bf16 *D,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    executeBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, C, D, strideC, batchCount, epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmulBf16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC &C, long long strideC,
+      int batchCount, Epilogue epilogue = Epilogue::Default) {
+    matmulBf16Fp32StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), strideC, batchCount, epilogue);
+  }
+
+  inline void matmulBf16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const Bf16 *A, long long strideA, const Bf16 *B,
+      long long strideB, float beta, const float *bias, float *C,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    executeBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, static_cast<decltype(C)>(nullptr), C, strideC, batchCount,
+                epilogue);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC, typename TD,
+            typename = std::enable_if_t<!std::is_pointer_v<TD> &&
+                                        !std::is_same_v<TD, Epilogue>>>
+  inline void matmulBf16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, TA const &A, long long strideA, TB const &B,
+      long long strideB, float beta, TBias &bias, TC const &C, TD &D,
+      long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    matmulBf16Fp32StridedBatched(
+        transa, transb, m, n, k, alpha, alpaka::getPtrNative(A), strideA,
+        alpaka::getPtrNative(B), strideB, beta, alpaka::getPtrNative(bias),
+        alpaka::getPtrNative(C), alpaka::getPtrNative(D), strideC, batchCount,
+        epilogue);
+  }
+
+  inline void matmulBf16Fp32StridedBatched(
+      char transa, char transb, unsigned int m, unsigned int n, unsigned int k,
+      float alpha, const Bf16 *A, long long strideA, const Bf16 *B,
+      long long strideB, float beta, const float *bias, const float *C,
+      float *D, long long strideC, int batchCount,
+      Epilogue epilogue = Epilogue::Default) {
+    executeBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, C, D, strideC, batchCount, epilogue);
+  }
 
   // fp8 GEMMs: A and B in FP8 E4M3, each with its own scale (a device pointer
   // to one float), summed and scaled in float, with beta 0. The bias, for the

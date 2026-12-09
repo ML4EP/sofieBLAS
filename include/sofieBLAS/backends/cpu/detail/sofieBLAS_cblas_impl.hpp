@@ -1,9 +1,9 @@
 #pragma once
 
 // The GEMMs behind the CPU backends' public API: the reference and MKL int8
-// GEMMs, the int8-output GEMM and the fp8 and fp16 GEMMs, built on the helpers
-// in sofieBLAS_cblas_utils.hpp. Included by sofieBLAS_cblas_common.hpp after
-// the vendor CBLAS header.
+// GEMMs, the int8-output GEMM and the fp8, fp16 and bf16 GEMMs, built on the
+// helpers in sofieBLAS_cblas_utils.hpp. Included by sofieBLAS_cblas_common.hpp
+// after the vendor CBLAS header.
 
 #ifdef ALPAKA_ACC_CPU_B_SEQ_T_SEQ_ENABLED
 
@@ -147,24 +147,25 @@ inline void executeFp8(char transa, char transb, unsigned int m, unsigned int n,
     }
 }
 
-// float C of the fp16 GEMMs: decode A and B, then
-// C = epilogue(alpha * op(A) * op(B) + beta * C + bias) with the sum, the scale
-// and the epilogue in float. C holds the input of the beta term and the
-// result; bias (one value per row of C) may be null when the epilogue adds
-// none.
-inline void executeFp16(char transa, char transb, unsigned int m,
-                        unsigned int n, unsigned int k, float alpha,
-                        const SofieFp16 *A, const SofieFp16 *B, float beta,
-                        const float *bias, float *C, Epilogue epilogue) {
+// The body executeFp16 and executeBf16 share, with a float C (T16 is SofieFp16
+// or SofieBf16): decode A and B, then C = epilogue(alpha * op(A) * op(B) +
+// beta * C + bias) with the sum, the scale and the epilogue in float. C holds
+// the input of the beta term and the result; bias (one value per row of C) may
+// be null when the epilogue adds none.
+template <typename T16>
+inline void execute16BitFloat(char transa, char transb, unsigned int m,
+                              unsigned int n, unsigned int k, float alpha,
+                              const T16 *A, const T16 *B, float beta,
+                              const float *bias, float *C, Epilogue epilogue) {
   if (epilogueUsesBias(epilogue) && !bias)
     throw std::invalid_argument("sofieBLAS: bias epilogue without a bias.");
   const std::size_t sizeA = static_cast<std::size_t>(m) * k;
   const std::size_t sizeB = static_cast<std::size_t>(k) * n;
   std::vector<float> floatA(sizeA), floatB(sizeB);
   for (std::size_t i = 0; i < sizeA; ++i)
-    floatA[i] = fp16ToFloat(A[i]);
+    floatA[i] = toFloat(A[i]);
   for (std::size_t i = 0; i < sizeB; ++i)
-    floatB[i] = fp16ToFloat(B[i]);
+    floatB[i] = toFloat(B[i]);
   const int lda = (transa == 'N' || transa == 'n') ? static_cast<int>(m)
                                                    : static_cast<int>(k);
   const int ldb = (transb == 'N' || transb == 'n') ? static_cast<int>(k)
@@ -180,6 +181,51 @@ inline void executeFp16(char transa, char transb, unsigned int m,
       float &value = C[static_cast<std::size_t>(j) * m + i];
       value = applyEpilogue(value, bias ? bias[i] : 0.0f, epilogue);
     }
+}
+
+// the same with C and the bias in T16: the float result is rounded to nearest
+// even only at the end
+template <typename T16>
+inline void execute16BitFloat(char transa, char transb, unsigned int m,
+                              unsigned int n, unsigned int k, float alpha,
+                              const T16 *A, const T16 *B, float beta,
+                              const T16 *bias, T16 *C, Epilogue epilogue) {
+  const std::size_t size = static_cast<std::size_t>(m) * n;
+  std::vector<float> floatResult(size), biasFloat;
+  // C is read only for the beta term
+  if (beta != 0.f)
+    for (std::size_t i = 0; i < size; ++i)
+      floatResult[i] = toFloat(C[i]);
+  if (bias) {
+    biasFloat.resize(m);
+    for (unsigned int i = 0; i < m; ++i)
+      biasFloat[i] = toFloat(bias[i]);
+  }
+  execute16BitFloat(transa, transb, m, n, k, alpha, A, B, beta,
+                    bias ? biasFloat.data() : nullptr, floatResult.data(),
+                    epilogue);
+  for (std::size_t i = 0; i < size; ++i)
+    C[i] = fromFloat<T16>(floatResult[i]);
+}
+
+// The fp16 and bf16 GEMMs, overloaded on C: a float C with a float bias, or C
+// and the bias in the input type
+template <typename TOut>
+inline void executeFp16(char transa, char transb, unsigned int m,
+                        unsigned int n, unsigned int k, float alpha,
+                        const SofieFp16 *A, const SofieFp16 *B, float beta,
+                        const TOut *bias, TOut *C, Epilogue epilogue) {
+  execute16BitFloat(transa, transb, m, n, k, alpha, A, B, beta, bias, C,
+                    epilogue);
+}
+
+template <typename TOut>
+inline void executeBf16(char transa, char transb, unsigned int m,
+                        unsigned int n, unsigned int k, float alpha,
+                        const SofieBf16 *A, const SofieBf16 *B, float beta,
+                        const TOut *bias, TOut *C, Epilogue epilogue) {
+  execute16BitFloat(transa, transb, m, n, k, alpha, A, B, beta, bias, C,
+                    epilogue);
 }
 
 } // namespace sofieblas::cpu
