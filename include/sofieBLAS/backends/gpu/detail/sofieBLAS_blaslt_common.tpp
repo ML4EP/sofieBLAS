@@ -12,9 +12,10 @@ template <class Api> class BlasLt : private BlasLtImpl<Api> {
   using Base::charToTranspose;
   using Base::createBatchedLayout;
   using Base::deviceWorkspace;
+  using Base::executeBf16;
   using Base::executeFp8;
   using Base::executeFp8Batched;
-  using Base::executeFp16OrBf16;
+  using Base::executeFp16;
   using Base::executeInt8Int8;
   using Base::executeInt8Int8Batched;
   using Base::executeInt8Int32;
@@ -605,8 +606,8 @@ public:
                              const __half *A, const __half *B, float beta,
                              const __half *bias, __half *C,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
-                      static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
+    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
+                static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
   }
   template <typename TA, typename TB, typename TBias, typename TC, typename TD,
             typename = std::enable_if_t<!std::is_pointer_v<TD> &&
@@ -626,8 +627,8 @@ public:
                              const __half *A, const __half *B, float beta,
                              const __half *bias, const __half *C, __half *D,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C,
-                      D, 0, 1, epilogue);
+    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, D, 0,
+                1, epilogue);
   }
 
 
@@ -647,8 +648,8 @@ public:
                              const __half *A, const __half *B, float beta,
                              const float *bias, float *C,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
-                      static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
+    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
+                static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
   }
   template <typename TA, typename TB, typename TBias, typename TC, typename TD,
             typename = std::enable_if_t<!std::is_pointer_v<TD> &&
@@ -668,8 +669,8 @@ public:
                              const __half *A, const __half *B, float beta,
                              const float *bias, const float *C, float *D,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C,
-                      D, 0, 1, epilogue);
+    executeFp16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, D, 0,
+                1, epilogue);
   }
 
 
@@ -697,9 +698,9 @@ public:
       long long strideB, float beta, const __half *bias, __half *C,
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
-                      beta, bias, static_cast<decltype(C)>(nullptr), C, strideC,
-                      batchCount, epilogue);
+    executeFp16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, static_cast<decltype(C)>(nullptr), C, strideC, batchCount,
+                epilogue);
   }
   template <typename TA, typename TB, typename TBias, typename TC, typename TD,
             typename = std::enable_if_t<!std::is_pointer_v<TD> &&
@@ -722,8 +723,8 @@ public:
       long long strideB, float beta, const __half *bias, const __half *C, __half *D,
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
-                      beta, bias, C, D, strideC, batchCount, epilogue);
+    executeFp16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, C, D, strideC, batchCount, epilogue);
   }
 
 
@@ -746,9 +747,9 @@ public:
       long long strideB, float beta, const float *bias, float *C,
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
-                      beta, bias, static_cast<decltype(C)>(nullptr), C, strideC,
-                      batchCount, epilogue);
+    executeFp16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, static_cast<decltype(C)>(nullptr), C, strideC, batchCount,
+                epilogue);
   }
   template <typename TA, typename TB, typename TBias, typename TC, typename TD,
             typename = std::enable_if_t<!std::is_pointer_v<TD> &&
@@ -771,8 +772,8 @@ public:
       long long strideB, float beta, const float *bias, const float *C, float *D,
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
-                      beta, bias, C, D, strideC, batchCount, epilogue);
+    executeFp16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, C, D, strideC, batchCount, epilogue);
   }
 
 
@@ -796,8 +797,8 @@ public:
                              const Bf16 *A, const Bf16 *B, float beta,
                              const Bf16 *bias, Bf16 *C,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
-                      static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
+    executeBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
+                static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC, typename TD,
@@ -818,8 +819,8 @@ public:
                              const Bf16 *A, const Bf16 *B, float beta,
                              const Bf16 *bias, const Bf16 *C, Bf16 *D,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C,
-                      D, 0, 1, epilogue);
+    executeBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, D, 0,
+                1, epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC,
@@ -838,8 +839,8 @@ public:
                              const Bf16 *A, const Bf16 *B, float beta,
                              const float *bias, float *C,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
-                      static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
+    executeBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias,
+                static_cast<decltype(C)>(nullptr), C, 0, 1, epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC, typename TD,
@@ -860,8 +861,8 @@ public:
                              const Bf16 *A, const Bf16 *B, float beta,
                              const float *bias, const float *C, float *D,
                              Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C,
-                      D, 0, 1, epilogue);
+    executeBf16(transa, transb, m, n, k, alpha, A, 0, B, 0, beta, bias, C, D, 0,
+                1, epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC,
@@ -883,9 +884,9 @@ public:
       long long strideB, float beta, const Bf16 *bias, Bf16 *C,
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
-                      beta, bias, static_cast<decltype(C)>(nullptr), C, strideC,
-                      batchCount, epilogue);
+    executeBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, static_cast<decltype(C)>(nullptr), C, strideC, batchCount,
+                epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC, typename TD,
@@ -910,8 +911,8 @@ public:
       long long strideB, float beta, const Bf16 *bias, const Bf16 *C, Bf16 *D,
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
-                      beta, bias, C, D, strideC, batchCount, epilogue);
+    executeBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, C, D, strideC, batchCount, epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC,
@@ -933,9 +934,9 @@ public:
       long long strideB, float beta, const float *bias, float *C,
       long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
-                      beta, bias, static_cast<decltype(C)>(nullptr), C, strideC,
-                      batchCount, epilogue);
+    executeBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, static_cast<decltype(C)>(nullptr), C, strideC, batchCount,
+                epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC, typename TD,
@@ -960,8 +961,8 @@ public:
       long long strideB, float beta, const float *bias, const float *C,
       float *D, long long strideC, int batchCount,
       Epilogue epilogue = Epilogue::Default) {
-    executeFp16OrBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
-                      beta, bias, C, D, strideC, batchCount, epilogue);
+    executeBf16(transa, transb, m, n, k, alpha, A, strideA, B, strideB, beta,
+                bias, C, D, strideC, batchCount, epilogue);
   }
 
   // fp8 GEMMs: A and B in FP8 E4M3, each with its own scale (a device pointer

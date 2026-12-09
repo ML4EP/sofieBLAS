@@ -502,8 +502,8 @@ public:
                              const Fp16 *A, const Fp16 *B, float beta,
                              const float *bias, float *C,
                              Epilogue epilogue = Epilogue::Default) {
-    sofieblas::cpu::executeFp16OrBf16(transa, transb, m, n, k, alpha, A, B,
-                                      beta, bias, C, epilogue);
+    sofieblas::cpu::executeFp16(transa, transb, m, n, k, alpha, A, B, beta,
+                                bias, C, epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC,
@@ -522,8 +522,8 @@ public:
                              const Fp16 *A, const Fp16 *B, float beta,
                              const Fp16 *bias, Fp16 *C,
                              Epilogue epilogue = Epilogue::Default) {
-    sofieblas::cpu::executeFp16OrBf16(transa, transb, m, n, k, alpha, A, B,
-                                      beta, bias, C, epilogue);
+    sofieblas::cpu::executeFp16(transa, transb, m, n, k, alpha, A, B, beta,
+                                bias, C, epilogue);
   }
 
   // Strided-batched fp16 GEMMs, as on the GPU backends: for every batch b,
@@ -717,8 +717,8 @@ public:
                              const Bf16 *A, const Bf16 *B, float beta,
                              const float *bias, float *C,
                              Epilogue epilogue = Epilogue::Default) {
-    sofieblas::cpu::executeFp16OrBf16(transa, transb, m, n, k, alpha, A, B,
-                                      beta, bias, C, epilogue);
+    sofieblas::cpu::executeBf16(transa, transb, m, n, k, alpha, A, B, beta,
+                                bias, C, epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC,
@@ -737,8 +737,8 @@ public:
                              const Bf16 *A, const Bf16 *B, float beta,
                              const Bf16 *bias, Bf16 *C,
                              Epilogue epilogue = Epilogue::Default) {
-    sofieblas::cpu::executeFp16OrBf16(transa, transb, m, n, k, alpha, A, B,
-                                      beta, bias, C, epilogue);
+    sofieblas::cpu::executeBf16(transa, transb, m, n, k, alpha, A, B, beta,
+                                bias, C, epilogue);
   }
 
   template <typename TA, typename TB, typename TBias, typename TC,

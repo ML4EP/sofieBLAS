@@ -308,7 +308,7 @@ protected:
                       strideB, C, strideC, batchCount, params);
   }
 
-  // the shared body of the fp16 and bf16 GEMMs: A and B in T16 (__half or
+  // the body executeFp16 and executeBf16 share: A and B in T16 (__half or
   // Api::Bf16), the sum and the scale in float, a beta, and a float or T16 D
   // with a bias of the same type (one value per row of D, shared by the
   // batches). beta reads inputC, or D itself when inputC is null; both have
@@ -316,7 +316,7 @@ protected:
   // configuration, as one call or one strided-batched call; otherwise, and
   // with forceNative, the fallback does.
   template <typename T16, typename TOut>
-  void executeFp16OrBf16(char transa, char transb, unsigned int m,
+  void execute16BitFloat(char transa, char transb, unsigned int m,
                          unsigned int n, unsigned int k, float alpha,
                          const T16 *A, long long strideA, const T16 *B,
                          long long strideB, float beta, const TOut *bias,
@@ -360,6 +360,28 @@ protected:
     fallback.fp16(safeVendor(), transa, transb, m, n, k, A, strideA, B, strideB,
                   C, batchCount == 1 ? static_cast<long long>(m) * n : strideC,
                   batchCount, params);
+  }
+
+  // the fp16 and bf16 GEMMs, overloaded on D: float, or the input type
+  template <typename TOut>
+  void executeFp16(char transa, char transb, unsigned int m, unsigned int n,
+                   unsigned int k, float alpha, const __half *A,
+                   long long strideA, const __half *B, long long strideB,
+                   float beta, const TOut *bias, const TOut *inputC, TOut *C,
+                   long long strideC, int batchCount, Epilogue epilogue) {
+    execute16BitFloat(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
+                      beta, bias, inputC, C, strideC, batchCount, epilogue);
+  }
+
+  template <typename TOut>
+  void executeBf16(char transa, char transb, unsigned int m, unsigned int n,
+                   unsigned int k, float alpha, const typename Api::Bf16 *A,
+                   long long strideA, const typename Api::Bf16 *B,
+                   long long strideB, float beta, const TOut *bias,
+                   const TOut *inputC, TOut *C, long long strideC,
+                   int batchCount, Epilogue epilogue) {
+    execute16BitFloat(transa, transb, m, n, k, alpha, A, strideA, B, strideB,
+                      beta, bias, inputC, C, strideC, batchCount, epilogue);
   }
 
   void enableQuantization(bool forceNative, bool forceVendor) {

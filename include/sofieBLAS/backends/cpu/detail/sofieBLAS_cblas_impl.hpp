@@ -147,13 +147,13 @@ inline void executeFp8(char transa, char transb, unsigned int m, unsigned int n,
     }
 }
 
-// float C of the fp16 and bf16 GEMMs (T16 is SofieFp16 or SofieBf16): decode
-// A and B, then C = epilogue(alpha * op(A) * op(B) + beta * C + bias) with the
-// sum, the scale and the epilogue in float. C holds the input of the beta term
-// and the result; bias (one value per row of C) may be null when the epilogue
-// adds none.
+// The body executeFp16 and executeBf16 share, with a float C (T16 is SofieFp16
+// or SofieBf16): decode A and B, then C = epilogue(alpha * op(A) * op(B) +
+// beta * C + bias) with the sum, the scale and the epilogue in float. C holds
+// the input of the beta term and the result; bias (one value per row of C) may
+// be null when the epilogue adds none.
 template <typename T16>
-inline void executeFp16OrBf16(char transa, char transb, unsigned int m,
+inline void execute16BitFloat(char transa, char transb, unsigned int m,
                               unsigned int n, unsigned int k, float alpha,
                               const T16 *A, const T16 *B, float beta,
                               const float *bias, float *C, Epilogue epilogue) {
@@ -186,7 +186,7 @@ inline void executeFp16OrBf16(char transa, char transb, unsigned int m,
 // the same with C and the bias in T16: the float result is rounded to nearest
 // even only at the end
 template <typename T16>
-inline void executeFp16OrBf16(char transa, char transb, unsigned int m,
+inline void execute16BitFloat(char transa, char transb, unsigned int m,
                               unsigned int n, unsigned int k, float alpha,
                               const T16 *A, const T16 *B, float beta,
                               const T16 *bias, T16 *C, Epilogue epilogue) {
@@ -201,11 +201,31 @@ inline void executeFp16OrBf16(char transa, char transb, unsigned int m,
     for (unsigned int i = 0; i < m; ++i)
       biasFloat[i] = toFloat(bias[i]);
   }
-  executeFp16OrBf16(transa, transb, m, n, k, alpha, A, B, beta,
+  execute16BitFloat(transa, transb, m, n, k, alpha, A, B, beta,
                     bias ? biasFloat.data() : nullptr, floatResult.data(),
                     epilogue);
   for (std::size_t i = 0; i < size; ++i)
     C[i] = fromFloat<T16>(floatResult[i]);
+}
+
+// The fp16 and bf16 GEMMs, overloaded on C: a float C with a float bias, or C
+// and the bias in the input type
+template <typename TOut>
+inline void executeFp16(char transa, char transb, unsigned int m,
+                        unsigned int n, unsigned int k, float alpha,
+                        const SofieFp16 *A, const SofieFp16 *B, float beta,
+                        const TOut *bias, TOut *C, Epilogue epilogue) {
+  execute16BitFloat(transa, transb, m, n, k, alpha, A, B, beta, bias, C,
+                    epilogue);
+}
+
+template <typename TOut>
+inline void executeBf16(char transa, char transb, unsigned int m,
+                        unsigned int n, unsigned int k, float alpha,
+                        const SofieBf16 *A, const SofieBf16 *B, float beta,
+                        const TOut *bias, TOut *C, Epilogue epilogue) {
+  execute16BitFloat(transa, transb, m, n, k, alpha, A, B, beta, bias, C,
+                    epilogue);
 }
 
 } // namespace sofieblas::cpu
