@@ -290,6 +290,63 @@ static void runGpuTests(BlasOptions options = {.quantization = true}) {
     }
   }
 
+  // ---- padded C: ldc larger than m ----
+  {
+    constexpr int LDC = M + 3;
+    constexpr float PAD = 99.f;
+    fillSeq(bias, M * N, -3.f, 1.f);
+    alpaka::memcpy(queue, dBias, hBias);
+    auto hPC = alpaka::allocBuf<float, Idx>(hostDev, static_cast<Idx>(LDC * N));
+    auto dPC =
+        alpaka::allocAsyncBuf<float, Idx>(queue, static_cast<Idx>(LDC * N));
+    float *pC = alpaka::getPtrNative(hPC);
+    const auto run = [&](const char *name, const auto &call) {
+      std::fill(pC, pC + LDC * N, PAD);
+      alpaka::memcpy(queue, dPC, hPC);
+      call();
+      alpaka::memcpy(queue, hPC, dPC);
+      alpaka::wait(queue);
+      std::vector<float> expected(LDC * N, PAD);
+      for (int j = 0; j < N; ++j)
+        for (int i = 0; i < M; ++i)
+          expected[j * LDC + i] = ref[j * M + i];
+      checkClose(pC, expected.data(), LDC * N,
+                 std::string("gpu::") + name + " ldc > m");
+    };
+
+    // the dense layouts are cached before and after the padded ones
+    std::fill(ref.begin(), ref.end(), 0.f);
+    refMatmul(ref.data(), A, B, M, N, K, 1.f, 0.f, false, false);
+    run("matmul", [&] {
+      blas.matmul('N', 'N', M, N, K, 1.f, dA, M, dB, K, 0.f, dPC, LDC);
+    });
+    refGemm(ref.data(), A, B, bias, M, N, K, 1.f, 0.f, false, false);
+    run("gemm", [&] {
+      blas.gemm('N', 'N', M, N, K, 1.f, dA, M, dB, K, 0.f, dBias, dPC, LDC);
+    });
+    // beta != 0: the dense m x n bias is read with another layout than C
+    refGemm(ref.data(), A, B, bias, M, N, K, 1.f, 0.5f, false, false);
+    run("gemm beta", [&] {
+      blas.gemm('N', 'N', M, N, K, 1.f, dA, M, dB, K, 0.5f, dBias, dPC, LDC);
+    });
+    refGemmRelu(ref.data(), A, B, bias, M, N, K, 1.f, 0.f, false, false);
+    run("gemmrelu", [&] {
+      blas.gemmrelu('N', 'N', M, N, K, 1.f, dA, M, dB, K, 0.f, dBias, dPC, LDC);
+    });
+    refGemmGelu(ref.data(), A, B, bias, M, N, K, 1.f, 0.f, false, false);
+    run("gemmgelu", [&] {
+      blas.addOperationConfig(M, N, K, M, K, LDC, 'N', 'N', Epilogue::GeluBias);
+      const auto cached = blas.algoCacheSize();
+      blas.gemmgelu('N', 'N', M, N, K, 1.f, dA, M, dB, K, 0.f, dBias, dPC, LDC);
+      if (blas.algoCacheSize() == cached)
+        std::cout << "  PASS  gemmgelu ldc > m reuses addOperationConfig\n";
+      else {
+        std::cerr << "  FAIL [gemmgelu ldc > m reuses addOperationConfig]\n";
+        ++gFailures;
+      }
+    });
+  }
+
   // ---- batched multiply with a fused epilogue ----
   {
     // A (M x K, lda = M + 2) is shared by the batches or B (K x N) is, the
