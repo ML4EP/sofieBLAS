@@ -67,10 +67,12 @@ protected:
                      decltype(Api::RealF32) typeAB = Api::RealF32,
                      decltype(Api::RealF32) typeD = Api::RealF32,
                      decltype(Api::RealF32) biasType = Api::RealF32,
-                     bool alphaVector = false, bool required = true) {
-    const auto setup = prepareMatmul(
-        transA, transB, epilogue, biasPtr, shapeA, shapeB, shapeC, ldA, ldB,
-        computeType, scaleType, typeAB, typeD, biasType, alphaVector, required);
+                     bool alphaVector = false, bool required = true,
+                     std::size_t ldC = 0, std::size_t ldD = 0) {
+    const auto setup =
+        prepareMatmul(transA, transB, epilogue, biasPtr, shapeA, shapeB, shapeC,
+                      ldA, ldB, computeType, scaleType, typeAB, typeD, biasType,
+                      alphaVector, required, ldC, ldD);
     if (!setup.algo)
       return false;
     return launchMatmul(setup, alpha, A, B, beta, inputC, outputD, required);

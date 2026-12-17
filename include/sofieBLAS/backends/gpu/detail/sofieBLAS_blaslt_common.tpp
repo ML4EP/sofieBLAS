@@ -82,12 +82,14 @@ public:
     const auto shapeA = layoutKeyA(transa, m, k);
     const auto shapeB = layoutKeyB(transb, k, n);
     const std::pair<std::size_t, std::size_t> shapeC{m, n};
-    getOrCreateLayout(shapeA, lda);
-    getOrCreateLayout(shapeB, ldb);
-    getOrCreateLayout(shapeC, ldc);
+    const auto apiEpilogue = toApiEpilogue(epilogue);
+    // the bias epilogues read the dense bias buffer as C (see gemm)
+    const std::size_t ldInputC = usesBias(apiEpilogue) ? m : ldc;
 
     getOrComputeAlgo(charToTranspose(transa), charToTranspose(transb),
-                     toApiEpilogue(epilogue), shapeA, shapeB, shapeC);
+                     apiEpilogue, shapeA, shapeB, shapeC, lda, ldb,
+                     Api::ComputeF32, Api::RealF32, Api::RealF32, Api::RealF32,
+                     Api::RealF32, false, true, ldInputC, ldc);
   }
 
   // Each multiply variant comes as one generic overload, where A, B, bias and
@@ -276,6 +278,93 @@ public:
            static_cast<const float *>(alpaka::getPtrNative(A)), lda,
            static_cast<const float *>(alpaka::getPtrNative(B)), ldb, beta,
            static_cast<float *>(alpaka::getPtrNative(C)));
+  }
+
+  // As above, with the leading dimension ldc of C (>= m). Elements of C beyond
+  // the m rows of each column are left untouched. bias stays dense: m values,
+  // or an m x n matrix when beta is not 0.
+  template <typename T>
+  inline void gemm(char transa, char transb, unsigned int m, unsigned int n,
+                   unsigned int k, float alpha, T const *A, unsigned int lda,
+                   T const *B, unsigned int ldb, float beta, T *bias, T *C,
+                   unsigned int ldc) {
+    executeWithLdc(transa, transb, m, n, k, Api::EpilogueBias, alpha, A, lda, B,
+                   ldb, beta, bias, m, C, ldc, bias);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC>
+  inline void gemm(char transa, char transb, unsigned int m, unsigned int n,
+                   unsigned int k, float alpha, TA const &A, unsigned int lda,
+                   TB const &B, unsigned int ldb, float beta, TBias &bias,
+                   TC &C, unsigned int ldc) {
+    gemm(transa, transb, m, n, k, alpha,
+         static_cast<const float *>(alpaka::getPtrNative(A)), lda,
+         static_cast<const float *>(alpaka::getPtrNative(B)), ldb, beta,
+         static_cast<float *>(alpaka::getPtrNative(bias)),
+         static_cast<float *>(alpaka::getPtrNative(C)), ldc);
+  }
+
+  template <typename T>
+  inline void gemmrelu(char transa, char transb, unsigned int m, unsigned int n,
+                       unsigned int k, float alpha, T const *A,
+                       unsigned int lda, T const *B, unsigned int ldb,
+                       float beta, T *bias, T *C, unsigned int ldc) {
+    executeWithLdc(transa, transb, m, n, k, Api::EpilogueReluBias, alpha, A,
+                   lda, B, ldb, beta, bias, m, C, ldc, bias);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC>
+  inline void gemmrelu(char transa, char transb, unsigned int m, unsigned int n,
+                       unsigned int k, float alpha, TA const &A,
+                       unsigned int lda, TB const &B, unsigned int ldb,
+                       float beta, TBias &bias, TC &C, unsigned int ldc) {
+    gemmrelu(transa, transb, m, n, k, alpha,
+             static_cast<const float *>(alpaka::getPtrNative(A)), lda,
+             static_cast<const float *>(alpaka::getPtrNative(B)), ldb, beta,
+             static_cast<float *>(alpaka::getPtrNative(bias)),
+             static_cast<float *>(alpaka::getPtrNative(C)), ldc);
+  }
+
+  template <typename T>
+  inline void gemmgelu(char transa, char transb, unsigned int m, unsigned int n,
+                       unsigned int k, float alpha, T const *A,
+                       unsigned int lda, T const *B, unsigned int ldb,
+                       float beta, T *bias, T *C, unsigned int ldc) {
+    executeWithLdc(transa, transb, m, n, k, Api::EpilogueGeluBias, alpha, A,
+                   lda, B, ldb, beta, bias, m, C, ldc, bias);
+  }
+
+  template <typename TA, typename TB, typename TBias, typename TC>
+  inline void gemmgelu(char transa, char transb, unsigned int m, unsigned int n,
+                       unsigned int k, float alpha, TA const &A,
+                       unsigned int lda, TB const &B, unsigned int ldb,
+                       float beta, TBias &bias, TC &C, unsigned int ldc) {
+    gemmgelu(transa, transb, m, n, k, alpha,
+             static_cast<const float *>(alpaka::getPtrNative(A)), lda,
+             static_cast<const float *>(alpaka::getPtrNative(B)), ldb, beta,
+             static_cast<float *>(alpaka::getPtrNative(bias)),
+             static_cast<float *>(alpaka::getPtrNative(C)), ldc);
+  }
+
+  template <typename T>
+  inline void matmul(char transa, char transb, unsigned int m, unsigned int n,
+                     unsigned int k, float alpha, T const *A, unsigned int lda,
+                     T const *B, unsigned int ldb, float beta, T *C,
+                     unsigned int ldc) {
+    executeWithLdc(transa, transb, m, n, k, Api::EpilogueDefault, alpha, A, lda,
+                   B, ldb, beta, C, ldc, C, ldc, nullptr);
+  }
+
+  template <typename TA, typename TB, typename TC,
+            typename = std::enable_if_t<!std::is_pointer_v<TC>>>
+  inline void matmul(char transa, char transb, unsigned int m, unsigned int n,
+                     unsigned int k, float alpha, TA const &A, unsigned int lda,
+                     TB const &B, unsigned int ldb, float beta, TC &C,
+                     unsigned int ldc) {
+    matmul(transa, transb, m, n, k, alpha,
+           static_cast<const float *>(alpaka::getPtrNative(A)), lda,
+           static_cast<const float *>(alpaka::getPtrNative(B)), ldb, beta,
+           static_cast<float *>(alpaka::getPtrNative(C)), ldc);
   }
 
   // Batched multiply with a fused epilogue: for every batch b in
@@ -937,5 +1026,20 @@ public:
     requireQuantization();
     executeFp8Batched(transa, transb, m, n, k, alpha, A, scaleA, strideA, B,
                       scaleB, strideB, bias, C, strideC, batchCount, epilogue);
+  }
+
+private:
+  // a float multiply reading C (leading dimension ldC) and writing D (ldD)
+  void executeWithLdc(char transa, char transb, unsigned int m, unsigned int n,
+                      unsigned int k, typename Api::Epilogue epilogue,
+                      float alpha, const void *A, std::size_t ldA,
+                      const void *B, std::size_t ldB, float beta,
+                      const void *inputC, std::size_t ldC, void *outputD,
+                      std::size_t ldD, const void *bias) {
+    executeMatmul(charToTranspose(transa), charToTranspose(transb), epilogue,
+                  &alpha, A, B, &beta, inputC, outputD, bias,
+                  layoutKeyA(transa, m, k), layoutKeyB(transb, k, n), {m, n},
+                  ldA, ldB, Api::ComputeF32, Api::RealF32, Api::RealF32,
+                  Api::RealF32, Api::RealF32, false, true, ldC, ldD);
   }
 };

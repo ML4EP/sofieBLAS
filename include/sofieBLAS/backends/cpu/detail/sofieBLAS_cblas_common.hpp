@@ -800,27 +800,72 @@ public:
 
   // Variants taking the leading dimensions lda and ldb of A and B (column-major
   // physical rows: lda >= m for 'N', >= k for 'T'; ldb >= k for 'N', >= n for
-  // 'T'). C is dense.
+  // 'T'), and optionally ldc of C (>= m); without ldc, C is dense. Elements of
+  // C beyond the m rows of each column are left untouched. bias is always
+  // dense: m values, or an m x n matrix when beta is not 0.
   template <typename T>
   inline void matmul(char transa, char transb, unsigned int m, unsigned int n,
                      unsigned int k, float alpha, T const *A, unsigned int lda,
-                     T const *B, unsigned int ldb, float beta, T *C) {
+                     T const *B, unsigned int ldb, float beta, T *C,
+                     unsigned int ldc) {
     sofieblas::cpu::checkLeadingDims(transa, transb, m, n, k, lda, ldb);
+    if (ldc < m)
+      throw std::invalid_argument(
+          "sofieBLAS: leading dimension smaller than the number of rows of "
+          "the matrix.");
     cblas_sgemm(CblasColMajor, sofieblas::cpu::charToTranspose(transa),
                 sofieblas::cpu::charToTranspose(transb), static_cast<int>(m),
                 static_cast<int>(n), static_cast<int>(k), alpha, A,
                 static_cast<int>(lda), B, static_cast<int>(ldb), beta, C,
-                static_cast<int>(m));
+                static_cast<int>(ldc));
+  }
+
+  template <typename T>
+  inline void gemm(char transa, char transb, unsigned int m, unsigned int n,
+                   unsigned int k, float alpha, T const *A, unsigned int lda,
+                   T const *B, unsigned int ldb, float beta, T *bias, T *C,
+                   unsigned int ldc) {
+    matmul(transa, transb, m, n, k, alpha, A, lda, B, ldb, 0.0f, C, ldc);
+    for (unsigned int j = 0; j < n; ++j)
+      for (unsigned int i = 0; i < m; ++i)
+        C[j * ldc + i] +=
+            (beta != 0.0f ? beta * bias[j * m + i] : 0.0f) + bias[i];
+  }
+
+  template <typename T>
+  inline void gemmrelu(char transa, char transb, unsigned int m, unsigned int n,
+                       unsigned int k, float alpha, T const *A,
+                       unsigned int lda, T const *B, unsigned int ldb,
+                       float beta, T *bias, T *C, unsigned int ldc) {
+    gemm(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, bias, C, ldc);
+    for (unsigned int j = 0; j < n; ++j)
+      for (unsigned int i = 0; i < m; ++i)
+        C[j * ldc + i] = C[j * ldc + i] > 0.0f ? C[j * ldc + i] : 0.0f;
+  }
+
+  template <typename T>
+  inline void gemmgelu(char transa, char transb, unsigned int m, unsigned int n,
+                       unsigned int k, float alpha, T const *A,
+                       unsigned int lda, T const *B, unsigned int ldb,
+                       float beta, T *bias, T *C, unsigned int ldc) {
+    gemm(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, bias, C, ldc);
+    for (unsigned int j = 0; j < n; ++j)
+      for (unsigned int i = 0; i < m; ++i)
+        C[j * ldc + i] = sofieblas::cpu::geluTanh(C[j * ldc + i]);
+  }
+
+  template <typename T>
+  inline void matmul(char transa, char transb, unsigned int m, unsigned int n,
+                     unsigned int k, float alpha, T const *A, unsigned int lda,
+                     T const *B, unsigned int ldb, float beta, T *C) {
+    matmul(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, m);
   }
 
   template <typename T>
   inline void gemm(char transa, char transb, unsigned int m, unsigned int n,
                    unsigned int k, float alpha, T const *A, unsigned int lda,
                    T const *B, unsigned int ldb, float beta, T *bias, T *C) {
-    matmul(transa, transb, m, n, k, alpha, A, lda, B, ldb, 0.0f, C);
-    for (unsigned int j = 0; j < n; ++j)
-      for (unsigned int i = 0; i < m; ++i)
-        C[j * m + i] += beta * bias[j * m + i] + bias[i];
+    gemm(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, bias, C, m);
   }
 
   template <typename T>
@@ -828,9 +873,7 @@ public:
                        unsigned int k, float alpha, T const *A,
                        unsigned int lda, T const *B, unsigned int ldb,
                        float beta, T *bias, T *C) {
-    gemm(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, bias, C);
-    for (unsigned int i = 0; i < m * n; ++i)
-      C[i] = C[i] > 0.0f ? C[i] : 0.0f;
+    gemmrelu(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, bias, C, m);
   }
 
   template <typename T>
@@ -838,9 +881,7 @@ public:
                        unsigned int k, float alpha, T const *A,
                        unsigned int lda, T const *B, unsigned int ldb,
                        float beta, T *bias, T *C) {
-    gemm(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, bias, C);
-    for (unsigned int i = 0; i < m * n; ++i)
-      C[i] = sofieblas::cpu::geluTanh(C[i]);
+    gemmgelu(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, bias, C, m);
   }
 
   // Batched multiply with a fused epilogue

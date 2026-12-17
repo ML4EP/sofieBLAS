@@ -94,10 +94,12 @@ struct AlgoKey {
   std::size_t rowsA, colsA;     // physical dimensions of A in layoutStore
   std::size_t rowsB, colsB;     // physical dimensions of B in layoutStore
   std::size_t ldA = 0, ldB = 0; // leading dimensions of A and B, 0 when dense
+  std::size_t ldC = 0, ldD = 0; // the same for the input C and the output D
   bool operator==(const AlgoKey &other) const noexcept {
     return descKey == other.descKey && rowsA == other.rowsA &&
            colsA == other.colsA && rowsB == other.rowsB &&
-           colsB == other.colsB && ldA == other.ldA && ldB == other.ldB;
+           colsB == other.colsB && ldA == other.ldA && ldB == other.ldB &&
+           ldC == other.ldC && ldD == other.ldD;
   }
 };
 
@@ -116,6 +118,8 @@ struct AlgoKeyHash {
     combineHash(key.colsB);
     combineHash(key.ldA);
     combineHash(key.ldB);
+    combineHash(key.ldC);
+    combineHash(key.ldD);
     return hashVal;
   }
 };
@@ -183,6 +187,7 @@ protected:
     DescEntry *descEntry = nullptr;
     typename Api::Layout layoutA = nullptr, layoutB = nullptr,
                          layoutC = nullptr, layoutD = nullptr;
+    bool readsC = true;
   };
 
   // A descriptor and the pointers last set on it. Every set is a call into
@@ -579,25 +584,28 @@ protected:
     return descStore.emplace(key, entry).first->second;
   }
 
-  CacheEntry *
-  getOrComputeAlgo(typename Api::Operation transA,
-                   typename Api::Operation transB,
-                   typename Api::Epilogue epilogue,
-                   const std::pair<std::size_t, std::size_t> &shapeA,
-                   const std::pair<std::size_t, std::size_t> &shapeB,
-                   const std::pair<std::size_t, std::size_t> &shapeC,
-                   std::size_t ldA = 0, std::size_t ldB = 0,
-                   decltype(Api::ComputeF32) computeType = Api::ComputeF32,
-                   decltype(Api::RealF32) scaleType = Api::RealF32,
-                   decltype(Api::RealF32) typeAB = Api::RealF32,
-                   decltype(Api::RealF32) typeD = Api::RealF32,
-                   decltype(Api::RealF32) biasType = Api::RealF32,
-                   bool alphaVector = false, bool required = true) {
-    // ldA/ldB are 0 for dense operands
+  CacheEntry *getOrComputeAlgo(
+      typename Api::Operation transA, typename Api::Operation transB,
+      typename Api::Epilogue epilogue,
+      const std::pair<std::size_t, std::size_t> &shapeA,
+      const std::pair<std::size_t, std::size_t> &shapeB,
+      const std::pair<std::size_t, std::size_t> &shapeC, std::size_t ldA = 0,
+      std::size_t ldB = 0,
+      decltype(Api::ComputeF32) computeType = Api::ComputeF32,
+      decltype(Api::RealF32) scaleType = Api::RealF32,
+      decltype(Api::RealF32) typeAB = Api::RealF32,
+      decltype(Api::RealF32) typeD = Api::RealF32,
+      decltype(Api::RealF32) biasType = Api::RealF32, bool alphaVector = false,
+      bool required = true, std::size_t ldC = 0, std::size_t ldD = 0) {
+    // the leading dimensions are 0 for dense matrices
     if (ldA == shapeA.first)
       ldA = 0;
     if (ldB == shapeB.first)
       ldB = 0;
+    if (ldC == shapeC.first)
+      ldC = 0;
+    if (ldD == shapeC.first)
+      ldD = 0;
     AlgoKey key{{(int)transA, (int)transB, (int)epilogue, (int)typeAB,
                  (int)typeD, alphaVector ? 1 : 0},
                 shapeA.first,
@@ -605,7 +613,9 @@ protected:
                 shapeB.first,
                 shapeB.second,
                 ldA,
-                ldB};
+                ldB,
+                ldC,
+                ldD};
     auto entryIterator = algoCache.find(key);
     if (entryIterator != algoCache.end()) {
       if (algoCacheLimit)
@@ -623,10 +633,10 @@ protected:
                         biasType, typeAB, typeD, alphaVector);
     auto layoutA = getOrCreateLayout(shapeA, ldA ? ldA : shapeA.first, typeAB);
     auto layoutB = getOrCreateLayout(shapeB, ldB ? ldB : shapeB.first, typeAB);
-    auto layoutC = getOrCreateLayout(shapeC, shapeC.first, cTypeFor(typeD));
-    auto layoutD = cTypeFor(typeD) == typeD
-                       ? layoutC
-                       : getOrCreateLayout(shapeC, shapeC.first, typeD);
+    auto layoutC =
+        getOrCreateLayout(shapeC, ldC ? ldC : shapeC.first, cTypeFor(typeD));
+    // the same handle as layoutC when the type and leading dimension agree
+    auto layoutD = getOrCreateLayout(shapeC, ldD ? ldD : shapeC.first, typeD);
     typename Api::HeuristicResult heuristicResult{};
     int returnedResults = 0;
     const auto status = Api::getHeuristic(
@@ -642,6 +652,7 @@ protected:
     entry.layoutB = layoutB;
     entry.layoutC = layoutC;
     entry.layoutD = layoutD;
+    entry.readsC = cTypeFor(typeD) == typeD;
     auto insertedEntry = algoCache.emplace(key, entry).first;
     if (algoCacheLimit) {
       lruOrder.push_front(key);
@@ -660,6 +671,7 @@ protected:
     typename Api::HeuristicResult *algo = nullptr;
     typename Api::Layout layoutA = nullptr, layoutB = nullptr,
                          layoutC = nullptr, layoutD = nullptr;
+    bool readsC = true; // false when C has another type than D
   };
 
   // Looks up (or computes) the algorithm and the descriptor of a multiply and
@@ -675,16 +687,18 @@ protected:
                 decltype(Api::ComputeF32) computeType,
                 decltype(Api::RealF32) scaleType, decltype(Api::RealF32) typeAB,
                 decltype(Api::RealF32) typeD, decltype(Api::RealF32) biasType,
-                bool alphaVector, bool required) {
+                bool alphaVector, bool required, std::size_t ldC = 0,
+                std::size_t ldD = 0) {
     auto *entry = getOrComputeAlgo(
         transA, transB, epilogue, shapeA, shapeB, shapeC, ldA, ldB, computeType,
-        scaleType, typeAB, typeD, biasType, alphaVector, required);
+        scaleType, typeAB, typeD, biasType, alphaVector, required, ldC, ldD);
     if (!entry)
       return {};
     if (biasPtr && usesBias(epilogue))
       patchPtr(*entry->descEntry, Api::DescBiasPtr, &DescEntry::bias, biasPtr);
     return {entry->descEntry, &entry->heuristicResult, entry->layoutA,
-            entry->layoutB,   entry->layoutC,          entry->layoutD};
+            entry->layoutB,   entry->layoutC,          entry->layoutD,
+            entry->readsC};
   }
 
   // the matmul call of a prepared multiply
@@ -693,7 +707,7 @@ protected:
                     void *outputD, bool required) {
     // C and D at one address need one layout; a C of another type than D
     // (FP8 D, beta 0) is never read, so it is left out
-    if (setup.layoutD != setup.layoutC)
+    if (!setup.readsC)
       inputC = nullptr;
     const auto status = Api::matmul(
         ltHandle, setup.descEntry->descriptor, alpha, A, setup.layoutA, B,

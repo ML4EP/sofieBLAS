@@ -290,6 +290,63 @@ static void runCpuTests() {
     }
   }
 
+  // --- padded C: ldc larger than m ---
+  {
+    constexpr int LDC = M + 2;
+    constexpr float PAD = 99.f;
+    // lays a dense m x n result out with leading dimension LDC
+    const auto withPadding = [&](const std::vector<float> &dense) {
+      std::vector<float> out(LDC * N, PAD);
+      for (int j = 0; j < N; ++j)
+        for (int i = 0; i < M; ++i)
+          out[j * LDC + i] = dense[j * M + i];
+      return out;
+    };
+    std::vector<float> actual(LDC * N, PAD);
+    const auto run = [&](const char *name, const auto &call) {
+      std::fill(actual.begin(), actual.end(), PAD);
+      call();
+      const auto expected = withPadding(ref);
+      checkClose(actual.data(), expected.data(), LDC * N,
+                 std::string("cpu::") + name + " ldc > m");
+    };
+
+    std::fill(ref.begin(), ref.end(), 0.f);
+    refMatmul(ref.data(), A, B, M, N, K, 1.f, 0.f, false, false);
+    run("matmul", [&] {
+      blas.matmul('N', 'N', M, N, K, 1.f, A, M, B, K, 0.f, actual.data(), LDC);
+    });
+    refGemm(ref.data(), A, B, bias, M, N, K, 1.f, 0.5f, false, false);
+    run("gemm", [&] {
+      blas.gemm('N', 'N', M, N, K, 1.f, A, M, B, K, 0.5f, bias, actual.data(),
+                LDC);
+    });
+    refGemmRelu(ref.data(), A, B, bias, M, N, K, -1.f, 0.f, false, false);
+    run("gemmrelu", [&] {
+      blas.gemmrelu('N', 'N', M, N, K, -1.f, A, M, B, K, 0.f, bias,
+                    actual.data(), LDC);
+    });
+    refGemmGelu(ref.data(), A, B, bias, M, N, K, 1.f, 0.f, false, false);
+    run("gemmgelu", [&] {
+      blas.gemmgelu('N', 'N', M, N, K, 1.f, A, M, B, K, 0.f, bias,
+                    actual.data(), LDC);
+    });
+
+    bool threw = false;
+    try {
+      blas.matmul('N', 'N', M, N, K, 1.f, A, M, B, K, 0.f, actual.data(),
+                  M - 1);
+    } catch (const std::invalid_argument &) {
+      threw = true;
+    }
+    if (threw)
+      std::cout << "  PASS  matmul ldc < m throws\n";
+    else {
+      std::cerr << "  FAIL [matmul ldc < m throws]\n";
+      ++gFailures;
+    }
+  }
+
   // --- batched multiply with a fused epilogue ---
   {
     constexpr int BATCH = 3, LDA = M + 2;
